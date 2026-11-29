@@ -36,6 +36,20 @@ const SAFETY_MARGIN = 2 * 1024 * 1024; // keep FAT/exFAT metadata headroom
 
 const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 
+/**
+ * Tidy a YouTube title into a song name: drop bracketed clutter such as
+ * "(Official Video)", "[HD]", "(Lyrics)", "| Official Audio". Conservative —
+ * only brackets made of clutter words are removed, so "(Live)", "(Remix)"
+ * and "(Remastered 2011)" stay.
+ */
+const CLUTTER = /^(official|music|video|audio|lyrics?|lyric|visuali[sz]er|hd|hq|4k|1080p|720p|full|clip|mv|m\/v|version|with|on|screen|explicit|clean|high|quality|\s|&|-)+$/i;
+export function cleanTitle(title: string): string {
+  let t = title.replace(/[([{【]([^)\]}】]*)[)\]}】]/g, (whole, inner: string) => (CLUTTER.test(inner.trim()) ? '' : whole));
+  t = t.replace(/\s*[|｜]\s*(official\s+)?(music\s+)?(video|audio|lyrics?)\b.*$/i, '');
+  t = t.replace(/\s{2,}/g, ' ').replace(/\s+([,.!?])/g, '$1').trim().replace(/[-–—:|]+$/, '').trim();
+  return t || title.trim();
+}
+
 export function sanitizeFilename(name: string, maxLen = 120): string {
   let s = name
     .normalize('NFC')

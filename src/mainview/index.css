@@ -690,3 +690,16 @@ code {
 .menu-label { font-size: 11px; color: var(--text-muted); padding: 4px 10px 2px; text-transform: uppercase; letter-spacing: .5px; }
 .tools-list { margin-top: 8px; }
 .toggle-group .link-btn { margin-left: 8px; }
+
+/* Empty states: the headline must read as a headline */
+.empty-state p b { color: var(--text); font-size: 15px; }
+/* Small windows (e.g. 1024×600 netbooks, half-screen): give the content room */
+@media (max-width: 860px) {
+  :root { --sidebar-w: 168px; }
+  .sidebar-header { padding: 14px 12px 10px; }
+  .usb-space-card { min-width: 0; }
+}
+.notice.health.warn { background: rgba(240,168,67,0.12); border-color: rgba(240,168,67,0.35); }
+/* Warning notices: orange headline, normal readable body text */
+.notice.health.warn { color: var(--text); }
+.notice.health.warn b { color: var(--warning); }

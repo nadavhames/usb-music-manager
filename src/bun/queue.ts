@@ -30,7 +30,7 @@ import { addToBackup, videoKey } from './data';
 import { downloadToStaging, findStagedFile, cleanupItemFiles, sweepOrphans } from './ytdlp';
 import { healAfterFailure, getToolsStatus, ensureFreshYtdlp, runToolMaintenance, ensureTool } from './tools';
 import { detectDrives } from './usb';
-import { copyToUsb } from './usbWriter';
+import { copyToUsb, cleanTitle } from './usbWriter';
 import type { UsbController } from './usbController';
 
 // --------------------------------------------------------------------------
@@ -222,7 +222,8 @@ export function addToQueue(items: NewItem[]): { added: number; skipped: number }
     }
     activeKeys.add(key);
     queue.push({
-      id: crypto.randomUUID(), youtubeUrl: it.url, title: it.title || 'Untitled',
+      // Tidy names everywhere (queue, file on the stick, History, car display).
+      id: crypto.randomUUID(), youtubeUrl: it.url, title: cleanTitle(it.title || 'Untitled'),
       thumbnail: it.thumbnail, replaceRelPath: it.replaceRelPath, replaceDriveId: it.replaceDriveId,
       status: 'pending', progress: 0, addedAt: Date.now(),
     });

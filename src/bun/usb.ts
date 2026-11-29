@@ -76,6 +76,7 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
       // Empty card-reader slot vs. a stick Windows can't read: ask the device.
       if (volErr === ERROR_NOT_READY || !hasMedia(k, letter)) continue;
       if (!model) model = queryDevice(k, letter)?.model ?? '';
+      console.warn(`[usb] ${root} present but unreadable (Windows error ${volErr})`);
       // A stick is there but Windows can't read its file system (RAW / corrupt).
       // Show it instead of hiding it, so it can be repaired.
       drives.push({
@@ -83,7 +84,7 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
         totalBytes: 0, freeBytes: 0, readable: false,
         problem: volErr === 1005
           ? 'Windows doesn’t recognise the format of this drive. If it came from a Mac or Linux computer, or is encrypted (BitLocker), it isn’t damaged — don’t repair or format it here.'
-          : `Windows can’t read this drive (error ${volErr}).`,
+          : 'Windows can’t read this USB stick — its file system looks damaged.',
         fixedDisk: type === DRIVE_FIXED,
       });
       continue;
