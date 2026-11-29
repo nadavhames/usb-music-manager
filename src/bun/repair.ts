@@ -83,16 +83,17 @@ async function fileSystemRepair(drive: DriveInternal): Promise<{ ok: boolean; ca
 export interface RepairDeps {
   setStep: (step: string) => void;
   /** Re-detect the drive after the OS repair (letter/serial may change). */
-  redetect: () => Promise<DriveInternal | null>;
+  redetect: () => Promise<{ state: 'readable'; drive: DriveInternal } | { state: 'unreadable'; drive: DriveInternal } | { state: 'absent' }>;
   /** Re-run the health check on the (possibly repaired) drive. */
   recheck: (drive: DriveInternal) => Promise<UsbHealth>;
   /** Queue fresh downloads that replace damaged files once safely copied. */
-  requeueReplacements: (items: { historyId: string; replaceRelPath: string }[]) => number;
+  requeueReplacements: (items: { historyId: string; replaceRelPath: string }[], driveId: string) => number;
 }
 
 export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: RepairDeps): Promise<RepairResult> {
   const done: string[] = [];
-  let d: DriveInternal | null = drive;
+  let partial: string | undefined;
+  let d: DriveInternal = drive;
   let h = health;
 
   // 1. File system
@@ -102,15 +103,20 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
     if (fs.cancelled) {
       return { success: false, cancelled: true, summary: 'Repair needs your permission. Click Repair again and choose “Yes” when Windows asks.' };
     }
-    d = await deps.redetect();
-    if (!d || !d.readable) {
+    const after = await deps.redetect();
+    if (after.state === 'absent') {
+      return { success: false, summary: 'The USB was unplugged during the repair. Plug it back in — the app will check it again.' };
+    }
+    if (after.state === 'unreadable') {
       return {
         success: false, needsFormat: true,
-        summary: 'Windows couldn’t repair this USB’s file system. The songs on it can’t be read. ' +
-          'You can format it and put all your songs back from History.',
+        summary: 'Windows couldn’t repair this USB’s file system, so the songs on it can’t be read. ' +
+          'Formatting would make it usable again (it erases everything on it).',
       };
     }
-    done.push(fs.ok ? 'fixed file-system errors' : 'ran the file-system check');
+    d = after.drive;
+    if (fs.ok) done.push('fixed file-system errors');
+    else partial = 'Windows’ disk check couldn’t fix every error — if problems remain, copy anything important off the USB.';
     deps.setStep('Checking songs…');
     h = await deps.recheck(d);
   }
@@ -153,17 +159,18 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
   const replaceable = h.damaged.filter(x => x.historyId);
   if (replaceable.length) {
     deps.setStep('Queuing fresh copies of damaged songs…');
-    const n = deps.requeueReplacements(replaceable.map(x => ({ historyId: x.historyId!, replaceRelPath: x.relPath })));
+    const n = deps.requeueReplacements(replaceable.map(x => ({ historyId: x.historyId!, replaceRelPath: x.relPath })), d.id);
     if (n) done.push(`downloading fresh copies of ${n} damaged song${n === 1 ? '' : 's'} (they replace the damaged files automatically)`);
   }
 
   const notFixable = h.damaged.filter(x => !x.historyId);
-  let summary = done.length ? `Repaired: ${done.join(', ')}.` : 'Nothing needed fixing.';
+  let summary = done.length ? `Repaired: ${done.join(', ')}.` : partial ? '' : 'Nothing needed fixing.';
+  if (partial) summary = `${summary} ${partial}`.trim();
   if (notFixable.length) {
     summary += ` ${notFixable.length} damaged song${notFixable.length === 1 ? ' isn’t' : 's aren’t'} in your History, so ` +
       `${notFixable.length === 1 ? 'it was' : 'they were'} left as is: ${notFixable.slice(0, 3).map(x => basename(x.relPath)).join(', ')}${notFixable.length > 3 ? '…' : ''}.`;
   }
-  return { success: true, summary, requeued: replaceable.length };
+  return { success: !partial, summary, requeued: replaceable.length };
 }
 
 // --------------------------------------------------------------------------

@@ -76,7 +76,7 @@ describe('USB health check + repair (old-version stick)', () => {
     const queued: { historyId: string; replaceRelPath: string }[] = [];
     const res = await repairUsb(drive, health, {
       setStep: () => {},
-      redetect: async () => drive,
+      redetect: async () => ({ state: 'readable' as const, drive }),
       recheck: async () => health,
       requeueReplacements: items => { queued.push(...items); return items.length; },
     });

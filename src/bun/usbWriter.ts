@@ -92,10 +92,13 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
   // Fresh free-space reading (cheap) — the cached one may be seconds old.
   const fresh = (await detectDrives())?.find(d => d.id === drive.id);
   if (fresh && fresh.freeBytes < size + SAFETY_MARGIN) {
-    throw new AppError('usb-full', `The USB is full — this song needs ${(size / 1048576).toFixed(1)} MB more space.`);
+    const missing = size + SAFETY_MARGIN - fresh.freeBytes;
+    throw new AppError('usb-full', `The USB is full — free up ${(missing / 1048576).toFixed(1)} MB more to fit this song.`);
   }
 
-  const replacing = opts.replaceRelPath ? resolveOnDrive(root, opts.replaceRelPath) : null;
+  // A replacement whose damaged file (or folder) is gone becomes a normal copy.
+  let replacing = opts.replaceRelPath ? resolveOnDrive(root, opts.replaceRelPath) : null;
+  if (replacing && !existsSync(dirname(replacing))) replacing = null;
   const dir = replacing ? dirname(replacing) : await songFolder(drive);
   // Decide the final name FIRST; the temp file is named after it.
   const finalName = replacing ? basename(replacing) : await uniqueTarget(dir, sanitizeFilename(title));
@@ -131,6 +134,8 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
     const written = (await stat(tmpPath).catch(e => { throw usbFsError(e); })).size;
     if (written !== size) throw new AppError('usb-io', 'Copy verification failed — the USB may be damaged. Try “Repair USB”.', `${written} of ${size} bytes`);
 
+    // Last moment a cancel is honoured: after the rename the song is on the stick.
+    if (signal.aborted) throw new AppError('cancelled', 'Cancelled.');
     let finalPath = join(dir, finalName);
     if (replacing) {
       // New copy is safe on the stick; only now remove the damaged one.
@@ -192,11 +197,14 @@ async function songFolder(drive: DriveInternal): Promise<string> {
 
 export async function cleanupPartials(root: string): Promise<number> {
   let removed = 0;
-  let names: string[];
-  try { names = await readdir(root); } catch { return 0; }
-  for (const n of names) {
-    if (n.toLowerCase().endsWith(PARTIAL_SUFFIX)) {
-      try { await unlink(join(root, n)); removed++; } catch { /* ignore */ }
+  // Songs go to the root, or to Music\ on FAT16 sticks.
+  for (const dir of [root, join(root, 'Music')]) {
+    let names: string[];
+    try { names = await readdir(dir); } catch { continue; }
+    for (const n of names) {
+      if (n.toLowerCase().endsWith(PARTIAL_SUFFIX)) {
+        try { await unlink(join(dir, n)); removed++; } catch { /* ignore */ }
+      }
     }
   }
   if (removed) console.log(`[usb] removed ${removed} interrupted copy file(s) from ${root}`);

@@ -14,11 +14,19 @@
     <button class="btn btn-ghost btn-sm" id="update-dismiss-btn">Later</button>
   </div>
 
+  <!-- Window closed during a copy / repair -->
+  <div class="banner banner-warn" id="close-banner" hidden>
+    <span class="spinner"></span>
+    <span id="close-text">Finishing up — the app will close by itself in a moment.</span>
+    <button class="btn btn-ghost btn-sm" id="close-now-btn">Close now</button>
+  </div>
+
   <!-- First-run / repair setup of yt-dlp, ffmpeg, Node.js -->
   <div class="banner banner-info" id="setup-banner" hidden>
     <span class="spinner"></span>
     <span id="setup-text">Setting up the downloader…</span>
-    <div class="setup-progress"><div class="progress-bar" id="setup-bar"></div></div>
+    <div class="setup-progress" id="setup-progress"><div class="progress-bar" id="setup-bar"></div></div>
+    <button class="btn btn-ghost btn-sm" id="setup-retry-btn" hidden>Try again</button>
   </div>
 
   <!-- Data recovered from backup copy -->
@@ -81,8 +89,8 @@
         <header class="view-header">
           <h1>Find music</h1>
           <form class="search-form" id="search-form">
-            <input class="search-input" id="search-input" type="search"
-              placeholder="Song, artist — or paste a YouTube link / playlist" autocomplete="off" />
+            <input class="search-input" id="search-input" type="search" maxlength="300"
+              placeholder="Song, artist — or paste a YouTube link / playlist" autocomplete="off" aria-label="Search YouTube" />
             <button class="btn btn-primary" type="submit" id="search-btn">Search</button>
           </form>
         </header>
@@ -94,8 +102,9 @@
         <div class="list-summary" id="search-summary" hidden>
           <span id="search-summary-text"></span>
           <button class="btn btn-primary btn-sm" id="add-all-btn">⬇ Add all to USB</button>
+          <button class="btn btn-ghost btn-sm" id="show-playlist-btn" hidden>Show whole playlist</button>
         </div>
-        <div class="list" id="search-results"></div>
+        <div class="list" id="search-results" aria-live="polite"></div>
       </section>
 
       <!-- Downloads -->

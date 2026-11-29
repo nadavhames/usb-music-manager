@@ -125,7 +125,8 @@ function quarantine(file: string): void {
 export function writeJsonAtomic(file: string, value: unknown): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  const data = Buffer.from(JSON.stringify(value, null, 2), 'utf-8');
+  // Compact: large queues/History are rewritten often; indentation doubles the bytes.
+  const data = Buffer.from(JSON.stringify(value), 'utf-8');
 
   const fd = openSync(tmp, 'w');
   try {

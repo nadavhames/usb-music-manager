@@ -233,7 +233,8 @@ const ALLOWED: Record<ToolState['status'], ToolState['status'][]> = {
   missing:    ['installing', 'ready'],
   installing: ['ready', 'error'],
   error:      ['installing', 'ready'],
-  ready:      ['updating'],
+  // installing/error: the executable vanished (e.g. removed by antivirus)
+  ready:      ['updating', 'installing', 'error'],
   updating:   ['ready'],
 };
 
@@ -410,6 +411,7 @@ function cleanupOldVersions(name: ToolName): void {
 }
 
 const inflight = new Map<ToolName, Promise<EnsureResult>>();
+const vanished: Partial<Record<ToolName, number>> = {};
 
 /**
  * Make sure `name` is installed and — when its check interval has passed or
@@ -432,6 +434,20 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
   const timeoutMs = opts.timeoutMs ?? 20_000;
 
   if (opts.onlyIfMissing && working) return 'skipped';
+
+  // Antivirus products sometimes quarantine yt-dlp (a packed Python app).
+  // Reinstalling it over and over helps nobody — after a few disappearances
+  // say what's happening and wait for the user ("Check for updates now").
+  if (rec && !haveManaged) {
+    vanished[name] = (vanished[name] ?? 0) + 1;
+    if (vanished[name]! > 3 && !opts.force) {
+      setStatus(name, 'error', {
+        error: `Something on this PC (usually antivirus) keeps deleting ${spec.label.split(' (')[0]}. ` +
+          `Allow the folder ${TOOLS_DIR} in your antivirus, then click “Check for updates now”.`,
+      });
+      return 'failed';
+    }
+  }
   // A system ffmpeg is fine as-is; yt-dlp must always be ours (it must track YouTube).
   if (!haveManaged && haveSystem && name !== 'ytdlp') return 'skipped';
   if (haveManaged && !opts.force && Date.now() - rec!.checkedAt < spec.updateEveryMs) return 'skipped';
@@ -517,9 +533,13 @@ export async function runToolMaintenance(opts: { force?: boolean; checkYtdlpNow?
  * Called before a batch of downloads: if yt-dlp hasn't been checked for an
  * hour, check now (short timeout — offline must not stall downloads).
  */
+let lastFreshAttempt = 0;
 export async function ensureFreshYtdlp(): Promise<void> {
   const rec = manifest.get().tools.ytdlp;
   if (rec && Date.now() - rec.checkedAt < HOUR) return;
+  // Offline: a failed check doesn't update checkedAt — don't make every batch wait for it again.
+  if (Date.now() - lastFreshAttempt < 15 * 60_000) return;
+  lastFreshAttempt = Date.now();
   await ensureTool('ytdlp', { force: true, timeoutMs: 8_000 });
 }
 
@@ -548,7 +568,9 @@ export async function healAfterFailure(stderr: string): Promise<boolean> {
 }
 
 export function looksLikeStaleYtdlp(stderr: string): boolean {
-  return /unable to extract|nsig|signature|player response|Sign in to confirm you|HTTP Error 403|Requested format is not available|Precondition check failed|n challenge|PO Token|please report this issue|update to the latest version|yt-dlp -U/i
+  // Deliberately NOT "Sign in to confirm your age / you're not a bot": those
+  // are about the video or the network, and a new yt-dlp doesn't fix them.
+  return /unable to extract|nsig|signature|player response|HTTP Error 403|Requested format is not available|Precondition check failed|n challenge|PO Token|please report this issue|update to the latest version|yt-dlp -U/i
     .test(stderr);
 }
 

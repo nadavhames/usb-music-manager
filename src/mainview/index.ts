@@ -20,6 +20,10 @@ const state = {
   backupLoaded: false,
   results: [] as YoutubeSearchResult[],
   resultsFromLink: false,
+  resultsArePlaylist: false,
+  playlistUrl: '',
+  searchErrorCode: '',
+  previewRetried: false,
   searching: false,
   searchError: '',
   lastQuery: '',
@@ -32,6 +36,8 @@ const state = {
   expanded: new Set<string>(),
   libraryFilter: '',
   healthExpanded: false,
+  /** Drive id for which Repair concluded formatting is the only option. */
+  needsFormatFor: '',
   repairResult: null as null | { text: string; ok: boolean; at: number },
   backupFilter: '',
 };
@@ -66,6 +72,8 @@ const rpc = Electroview.defineRPC<AppRPC>({
           const q = state.pendingQuery;
           state.pendingQuery = '';
           runSearch(q);
+        } else if (state.pendingQuery && state.view === 'search') {
+          renderSearch(); // e.g. setup failed → show why, with "Try again"
         }
         if (state.view === 'queue') renderQueue();
       },
@@ -78,6 +86,12 @@ const rpc = Electroview.defineRPC<AppRPC>({
       },
       notify({ msg, level }) { toast(msg, level); },
       usbOperationResult({ op, result }) { onUsbOperationResult(op, result); },
+      closePending({ reason }) {
+        el('close-text').textContent = reason === 'copy'
+          ? 'Finishing the song being copied to your USB — the app will close by itself in a moment.'
+          : `The USB ${reason === 'repair' ? 'repair' : 'format'} is still running — the app will close when it finishes.`;
+        el('close-banner').hidden = false;
+      },
     },
   },
 });
@@ -92,11 +106,12 @@ const api = {
   getUsbStatus:      () => req().getUsbStatus({}),
   refreshUsb:        () => req().refreshUsb({}),
   selectDrive:       (id: string) => req().selectDrive({ id }),
-  ejectUsb:          () => req().ejectUsb({}),
-  deleteSong:        (relPath: string) => req().deleteSong({ relPath }),
+  ejectUsb:          (driveId?: string) => req().ejectUsb({ driveId }),
+  deleteSong:        (relPath: string, driveId?: string) => req().deleteSong({ relPath, driveId }),
   checkHealth:       () => req().checkUsbHealth({}),
-  repair:            () => req().repairUsb({}),
-  format:            () => req().formatUsb({}),
+  repair:            (driveId?: string) => req().repairUsb({ driveId }),
+  format:            (driveId?: string) => req().formatUsb({ driveId }),
+  resumeDownloads:   () => req().resumeDownloads({}),
   search:            (query: string) => req().searchYoutube({ query }),
   previewUrl:        (youtubeUrl: string) => req().getYoutubePreviewUrl({ youtubeUrl }),
   add:               (items: { url: string; title: string; thumbnail?: string }[]) => req().addToQueue({ items }),
@@ -113,6 +128,7 @@ const api = {
   getTools:          () => req().getToolsStatus({}),
   checkUpdates:      () => req().checkToolUpdates({}),
   applyUpdate:       () => req().applyUpdate({}),
+  closeNow:          () => req().closeNow({}),
 };
 
 // ============================================================
@@ -220,13 +236,20 @@ function applyUsbStatus(status: UsbStatus): void {
     }
     notifiedHealthKey = key;
   }
+  const prev = state.usb;
+  // The stick playing from went away or changed: stop (the path would now
+  // point at a different stick).
+  if (state.player.kind === 'usb' && (status.phase !== 'ready' || status.drive?.id !== prev.drive?.id)) stopPlayer();
   if (status.songs) state.songs = status.songs;
   else if (!isAttached(status)) state.songs = [];
   state.usb = status;
   schedule(renderUsbPanel);
   if (state.view === 'library') schedule(renderLibrary);
   if (state.view === 'backup') schedule(renderBackup);
-  if (state.view === 'queue') schedule(renderQueue);
+  // The Downloads list only depends on the stick's phase/write-ability — don't
+  // rebuild hundreds of rows on every 2-second poll.
+  const queueKey = (u: UsbStatus) => `${u.phase}|${u.drive?.id}|${u.drive?.readOnly}|${u.activity === 'copy'}`;
+  if (state.view === 'queue' && queueKey(prev) !== queueKey(status)) schedule(renderQueue);
   if (state.view === 'search') schedule(updateResultButtons);
 }
 
@@ -248,7 +271,7 @@ function renderUsbPanel(): void {
     el('usb-sub').textContent = '⚠ Needs repair';
   } else if (isReady(u) && u.drive) {
     el('usb-name').textContent = u.drive.label || `USB (${u.drive.path.replace(/\\$/, '')})`;
-    el('usb-sub').textContent = `${formatBytes(u.drive.freeBytes)} free`;
+    el('usb-sub').textContent = u.drive.readOnly ? '🔒 Write-protected — check the lock switch' : `${formatBytes(u.drive.freeBytes)} free`;
   } else if (u.ejectedLabel) {
     el('usb-name').textContent = '✓ Safe to remove';
     el('usb-sub').textContent = `You can unplug ${u.ejectedLabel} now.`;
@@ -264,6 +287,7 @@ function renderUsbPanel(): void {
 
   const sel = el<HTMLSelectElement>('drive-select');
   sel.hidden = u.drives.length < 2;
+  sel.disabled = inMaintenance(u);
   if (u.drives.length >= 2) {
     sel.innerHTML = u.drives.map(d =>
       `<option value="${esc(d.id)}" ${d.id === u.drive?.id ? 'selected' : ''}>${esc(d.label || d.path)} — ${formatBytes(d.freeBytes)} free</option>`).join('');
@@ -371,14 +395,14 @@ function renderHealth(): void {
   }
 
   const unreadable = h?.state === 'unreadable' || u.drive?.readable === false;
-  const needs = unreadable || h?.state === 'damaged' || h?.state === 'warn';
+  const needs = unreadable || h?.state === 'damaged' || h?.state === 'warn' || state.needsFormatFor === u.drive?.id;
 
   if (!needs) {
     if (r) {
       box.hidden = false;
       box.className = `notice health ${r.ok ? 'ok' : 'bad'}`;
       box.innerHTML = `<div class="health-row"><span class="health-text">${esc(r.text)}</span><button class="link-btn" data-action="dismiss-repair">dismiss</button></div>`;
-    } else if (u.healthRunning && !h) {
+    } else if (u.healthRunning) {
       box.hidden = false;
       box.className = 'notice health';
       box.innerHTML = `<div class="health-row"><span class="spinner"></span><span class="health-text">Checking this USB for problems…</span></div>`;
@@ -393,7 +417,7 @@ function renderHealth(): void {
   const title = unreadable ? '⚠ Windows can’t read this USB'
     : h?.state === 'damaged' ? '⚠ This USB has problems' : 'This USB needs a tidy-up';
   const text = unreadable
-    ? `${esc(u.drive?.problem ?? h?.summary ?? '')} Repair will try to fix it and keep your songs.`
+    ? `${esc(u.drive?.problem ?? h?.summary ?? '')} If it is a damaged music stick, Repair will try to fix it and keep your songs.`
     : `${esc(h?.summary ?? '')} Repair fixes this and keeps your good songs${h?.damaged.some(d => d.historyId) ? '; damaged ones are downloaded again automatically' : ''}.`;
 
   const details: string[] = [];
@@ -403,7 +427,8 @@ function renderHealth(): void {
     if (h.recoverable.length) details.push(`<li>${h.recoverable.length} song fragment(s) saved by an earlier Windows disk check can be recovered</li>`);
     if (h.fsErrors) details.push('<li>The USB’s file system has errors (usually from unplugging it while it was being written)</li>');
   }
-  const formatBtn = (unreadable && r && !r.ok) || (r && /format/i.test(r.text))
+  // Only after Repair concluded that formatting is the only option left.
+  const formatBtn = state.needsFormatFor && state.needsFormatFor === u.drive?.id
     ? `<button class="btn btn-ghost btn-sm" data-action="format">Format &amp; restore songs…</button>` : '';
 
   box.innerHTML = `
@@ -413,6 +438,7 @@ function renderHealth(): void {
       ${formatBtn}
       ${h && !unreadable ? `<button class="link-btn" data-action="health-details">${state.healthExpanded ? 'hide details' : 'details'}</button>` : ''}
     </div>
+    ${u.healthRunning ? '<div class="hint"><span class="spinner"></span>Checking again…</div>' : ''}
     ${r ? `<div class="hint">${esc(r.text)}</div>` : ''}
     ${details.length ? `<ul class="health-list">${details.join('')}</ul>` : ''}`;
 }
@@ -427,7 +453,7 @@ function startRepair(): void {
     if (!okd) return;
     if (state.player.kind === 'usb') stopPlayer();
     state.repairResult = null;
-    return api.repair().then(r => { if (!r.started) toast(r.error ?? 'Could not start the repair.', 'error'); });
+    return api.repair(u.drive?.id).then(r => { if (!r.started) toast(r.error ?? 'Could not start the repair.', 'error'); });
   }).catch(e => toast(errMsg(e), 'error'));
 }
 
@@ -437,21 +463,29 @@ function onUsbOperationResult(op: UsbOperation, res: RepairResult): void {
     return;
   }
   state.repairResult = { text: res.summary, ok: res.success, at: Date.now() };
+  // Formatting is offered (never started by itself) only when Repair said it's the last option.
+  state.needsFormatFor = op === 'repair' && res.needsFormat ? (state.usb.drive?.id ?? '') : '';
   renderHealth();
-  if (op === 'repair' && res.needsFormat) { askFormat(); return; }
+  if (res.cancelled) { toast(res.summary, 'info'); return; }
   toast(res.success ? (op === 'repair' ? 'USB repaired' : 'USB formatted') : res.summary, res.success ? 'info' : 'error');
   if (op === 'format' && res.success && res.requeued) showView('queue');
 }
 
 function askFormat(): void {
   const n = state.backup.length;
+  const d = state.usb.drive;
+  if (!d) return;
+  const name = `${d.label || 'USB drive'} (${d.path.replace(/\\$/, '')}${d.totalBytes ? `, ${formatBytes(d.totalBytes)}` : ''})`;
   void confirmDialog(
-    'Format this USB and restore your songs?',
-    `Windows couldn’t repair it, so the songs on it can’t be read. Formatting erases the USB and makes it usable again; then the app puts ${n ? `all ${plural(n, 'song')}` : 'your songs'} from your History back on it automatically.`,
-    'Format & restore',
+    `Erase ${name}?`,
+    `Formatting ERASES EVERYTHING on ${name} — including any files that are not in your History. ` +
+    `Only do this if it is your music stick and Windows can’t repair it. ` +
+    `Afterwards the app puts ${n ? `all ${plural(n, 'song')}` : 'the songs'} from your History back on it automatically. ` +
+    `If this drive came from a Mac or Linux computer or is encrypted, cancel — it isn’t broken.`,
+    'Erase & restore',
   ).then(okd => {
     if (!okd) return;
-    return api.format().then(r => { if (!r.started) toast(r.error ?? 'Could not start formatting.', 'error'); });
+    return api.format(d.id).then(r => { if (!r.started) toast(r.error ?? 'Could not start formatting.', 'error'); });
   }).catch(e => toast(errMsg(e), 'error'));
 }
 
@@ -461,46 +495,78 @@ function askFormat(): void {
 
 const player = () => el<HTMLAudioElement>('player');
 
-function playUsb(relPath: string, title: string): void {
+function serverUrl(path: string): string | null {
   const s = state.settings;
-  if (!s) return;
-  const url = `http://127.0.0.1:${s.fileServerPort}/${s.fileServerToken}/${encodeURIComponent(relPath)}`;
+  return s ? `http://127.0.0.1:${s.fileServerPort}/${s.fileServerToken}/${path}` : null;
+}
+
+/** Stop whatever is playing and release its file/stream (an open USB file blocks "Safely remove"). */
+function releasePlayer(): void {
+  const p = player();
+  p.pause();
+  p.removeAttribute('src');
+  p.load();
+}
+
+function playUsb(relPath: string, title: string): void {
+  const url = serverUrl(encodeURIComponent(relPath));
+  if (!url) { toast('The app is still starting — try again in a moment.', 'error'); return; }
+  releasePlayer();
+  previewSeq++; // any preview still loading is now stale
   state.player = { kind: 'usb', key: relPath, title, thumb: '' };
-  showPlayer('Playing from USB', title, false);
+  showPlayer('Playing from USB', title);
   player().src = url;
   player().play().catch(() => toast('Press play on the bar below to start.', 'info'));
   markPlaying();
 }
 
-function playPreview(url: string, title: string, thumb: string): void {
+let previewSeq = 0;
+function playPreview(url: string, title: string, thumb: string, resumeAt = 0): void {
+  releasePlayer();
+  const seq = ++previewSeq;
   state.player = { kind: 'preview', key: url, title, thumb };
-  showPlayer('Preview — loading…', title, true);
-  player().removeAttribute('src');
+  state.previewRetried = resumeAt > 0;
+  showPlayer('Preview — loading…', title);
   api.previewUrl(url)
     .then(res => {
-      if (state.player.key !== url) return; // user moved on
-      const s = state.settings;
-      if (!res.path || !s) { el('player-label').textContent = 'Preview unavailable'; toast(res.error ?? 'Preview unavailable', 'error'); return; }
+      if (seq !== previewSeq) return; // the user moved on
+      const src = res.path ? serverUrl(res.path) : null;
+      if (!src) {
+        if (res.errorCode === 'cancelled') return;
+        el('player-label').textContent = 'Preview unavailable';
+        el('player-add-btn').hidden = res.errorCode !== 'tools-not-ready'; // don't offer to add a broken video
+        toast(res.error ?? 'Preview unavailable', 'error');
+        return;
+      }
       el('player-label').textContent = 'Preview';
-      player().src = `http://127.0.0.1:${s.fileServerPort}/${s.fileServerToken}/${res.path}`;
+      player().src = src;
+      if (resumeAt) player().currentTime = resumeAt;
       player().play().catch(() => { /* user can press play */ });
     })
-    .catch(e => { el('player-label').textContent = 'Preview failed'; toast(errMsg(e), 'error'); });
+    .catch(e => { if (seq === previewSeq) { el('player-label').textContent = 'Preview failed'; toast(errMsg(e), 'error'); } });
 }
 
-function showPlayer(label: string, title: string, canAdd: boolean): void {
+function showPlayer(label: string, title: string): void {
   el('player-bar').hidden = false;
   el('player-label').textContent = label;
   el('player-title').textContent = title;
-  el('player-add-btn').hidden = !canAdd;
+  updatePlayerAddButton();
+}
+
+/** The player bar's "Add to USB" mirrors the previewed song's state. */
+function updatePlayerAddButton(): void {
+  const btn = el<HTMLButtonElement>('player-add-btn');
+  const p = state.player;
+  if (p.kind !== 'preview') { btn.hidden = true; return; }
+  btn.hidden = false;
+  const st = resultState({ id: '', url: p.key, title: p.title, thumbnail: p.thumb, duration: '', channelName: '' });
+  btn.disabled = st === 'queued';
+  btn.textContent = st === 'queued' ? '✓ Added' : st === 'on-usb' ? 'On USB · add again' : '⬇ Add to USB';
 }
 
 function stopPlayer(): void {
-  const p = player();
-  p.pause();
-  // Fully release the file — an open handle would block "Safely remove".
-  p.removeAttribute('src');
-  p.load();
+  releasePlayer();
+  previewSeq++;
   state.player = { kind: null, key: '', title: '', thumb: '' };
   el('player-bar').hidden = true;
   markPlaying();
@@ -510,69 +576,89 @@ function stopPlayer(): void {
 // 7. SEARCH
 // ============================================================
 
+const MAX_QUERY = 300;
+
 function loadHistory(): string[] {
-  try { const v = JSON.parse(localStorage.getItem('searchHistory') ?? '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 8) : []; }
+  try { const v = JSON.parse(localStorage.getItem('searchHistory') ?? '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string').map(x => x.slice(0, MAX_QUERY)).slice(0, 8) : []; }
   catch { return []; }
 }
 function saveHistory(): void {
   try { localStorage.setItem('searchHistory', JSON.stringify(state.history)); } catch { /* ignore */ }
 }
 
-function isLink(q: string): boolean { return /^(https?:\/\/|www\.|youtu\.?be)/i.test(q.trim()); }
-
 let searchSeq = 0;
 function runSearch(query: string): void {
-  const q = query.trim();
+  const q = query.trim().slice(0, MAX_QUERY);
   if (!q) return;
   el<HTMLInputElement>('search-input').value = q;
+  state.lastQuery = q;
+  state.searchError = '';
+  state.searchErrorCode = '';
+  state.playlistUrl = '';
   if (state.tools && !state.tools.canSearch) {
+    // yt-dlp is still being installed: remember the query, run it when ready.
     state.pendingQuery = q;
     state.results = [];
-    state.searchError = '';
     state.searching = true;
     renderSearch();
     return;
   }
   const seq = ++searchSeq;
   state.searching = true;
-  state.searchError = '';
-  state.lastQuery = q;
   renderSearch();
   api.search(q)
     .then(res => {
-      if (seq !== searchSeq) return;
+      if (seq !== searchSeq || res.errorCode === 'cancelled') return;
+      if (res.errorCode === 'tools-not-ready') { state.pendingQuery = q; return; } // retried when tools are ready
       state.results = res.results;
-      state.resultsFromLink = isLink(q);
+      state.resultsFromLink = res.isLink;
+      state.resultsArePlaylist = res.isPlaylist;
+      state.playlistUrl = res.playlistUrl ?? '';
       state.searchError = res.error ?? '';
-      if (res.results.length && !isLink(q)) {
+      state.searchErrorCode = res.errorCode ?? '';
+      if (res.results.length && !res.isLink) {
         state.history = [q, ...state.history.filter(h => h !== q)].slice(0, 8);
         saveHistory();
       }
     })
-    .catch(e => { if (seq === searchSeq) { state.results = []; state.searchError = errMsg(e); } })
-    .finally(() => { if (seq === searchSeq) { state.searching = false; renderSearch(); } });
+    .catch(e => { if (seq === searchSeq) { state.results = []; state.searchError = errMsg(e); state.searchErrorCode = 'internal'; } })
+    .finally(() => {
+      if (seq !== searchSeq) return;
+      state.searching = !!state.pendingQuery && state.pendingQuery === q;
+      renderSearch();
+    });
 }
 
 function renderSearchHistory(): void {
   const wrap = el('search-history');
   wrap.hidden = !state.history.length;
   el('search-history-chips').innerHTML = state.history
-    .map(q => `<button class="history-chip" data-action="history" data-q="${esc(q)}">${esc(q)}</button>`).join('');
+    .map(q => `<button class="history-chip" data-action="history" data-q="${esc(q)}" title="${esc(q)}">${esc(q)}</button>`).join('');
 }
 
 function resultState(r: YoutubeSearchResult): 'queued' | 'on-usb' | 'none' {
   const key = videoKey(r.url);
   if (state.queue.some(i => videoKey(i.youtubeUrl) === key && !['error', 'cancelled', 'complete'].includes(i.status))) return 'queued';
   const b = state.backup.find(x => videoKey(x.youtubeUrl) === key);
-  if (b && onUsbSet().has(b.filename.toLowerCase())) return 'on-usb';
+  if (b && isOnUsb(b)) return 'on-usb';
   return 'none';
 }
 
 function addButton(r: YoutubeSearchResult): string {
   const st = resultState(r);
-  if (st === 'queued') return `<button class="btn btn-ghost btn-sm" disabled>✓ Added</button>`;
-  if (st === 'on-usb') return `<button class="btn btn-ghost btn-sm" data-action="add">On USB · add again</button>`;
-  return `<button class="btn btn-primary btn-sm" data-action="add">⬇ Add to USB</button>`;
+  const label = esc(r.title);
+  if (st === 'queued') return `<button class="btn btn-ghost btn-sm" disabled aria-label="${label} — added">✓ Added</button>`;
+  if (st === 'on-usb') return `<button class="btn btn-ghost btn-sm" data-action="add" aria-label="Add ${label} again (already on USB)">On USB · add again</button>`;
+  return `<button class="btn btn-primary btn-sm" data-action="add" aria-label="Add ${label} to USB">⬇ Add to USB</button>`;
+}
+
+/** Hint under a search error, chosen by the error's kind. */
+function searchHint(code: string): string {
+  switch (code) {
+    case 'network': return 'Check your internet connection and try again.';
+    case 'video': return 'Check the link, or try searching by song name instead.';
+    default: return 'Please try again.';
+  }
 }
 
 function renderSearch(): void {
@@ -583,13 +669,21 @@ function renderSearch(): void {
 
   if (state.searching) {
     summary.hidden = true;
-    const setup = state.pendingQuery ? 'Setting up the downloader (first run only) — your search will run automatically…' : `Searching for “${esc(state.lastQuery)}”…`;
-    list.innerHTML = `<div class="loading-state"><div class="spinner"></div>${setup}</div>`;
+    const ytdlp = state.tools?.tools.find(t => t.name === 'ytdlp');
+    if (state.pendingQuery && ytdlp?.status === 'error') {
+      list.innerHTML = emptyState('⚠', 'The downloader couldn’t be set up yet', `${ytdlp.error ?? ''} Your search will run as soon as it’s ready.`,
+        `<button class="btn btn-ghost" data-action="retry-setup">Try again now</button>`);
+      return;
+    }
+    const msg = state.pendingQuery
+      ? 'Setting up the downloader (first run only) — your search will run automatically…'
+      : `Searching for “${esc(state.lastQuery)}”…`;
+    list.innerHTML = `<div class="loading-state" role="status"><div class="spinner"></div>${msg}</div>`;
     return;
   }
   if (state.searchError && !state.results.length) {
     summary.hidden = true;
-    list.innerHTML = emptyState('⚠', state.searchError, 'Check your internet connection and try again.',
+    list.innerHTML = emptyState('⚠', state.searchError, searchHint(state.searchErrorCode),
       `<button class="btn btn-ghost" data-action="retry-search">Try again</button>`);
     return;
   }
@@ -601,9 +695,7 @@ function renderSearch(): void {
     return;
   }
 
-  summary.hidden = !(state.resultsFromLink && state.results.length > 1);
-  el('search-summary-text').textContent = `${plural(state.results.length, 'video')} in this link`;
-
+  renderSearchSummary();
   list.innerHTML = state.results.map((r, i) => `
     <div class="row" data-idx="${i}">
       ${r.thumbnail ? `<img class="row-thumb" src="${esc(r.thumbnail)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">` : '<div class="row-thumb"></div>'}
@@ -612,26 +704,58 @@ function renderSearch(): void {
         <div class="row-meta">${esc([r.channelName, r.duration].filter(Boolean).join(' · '))}</div>
       </div>
       <div class="row-actions">
-        <button class="btn btn-ghost btn-sm" data-action="preview">▶ Preview</button>
+        <button class="btn btn-ghost btn-sm" data-action="preview" aria-label="Preview ${esc(r.title)}">▶ Preview</button>
         <span class="add-slot">${addButton(r)}</span>
       </div>
     </div>`).join('');
+}
+
+/** Playlist bar: "Add N to USB" (only songs not already added) or "Show whole playlist". */
+function renderSearchSummary(): void {
+  const summary = el('search-summary');
+  const btn = el<HTMLButtonElement>('add-all-btn');
+  const showPl = el('show-playlist-btn');
+  const fresh = state.results.filter(r => resultState(r) === 'none').length;
+  if (state.resultsArePlaylist && state.results.length > 1) {
+    summary.hidden = false;
+    showPl.hidden = true;
+    el('search-summary-text').textContent = `${plural(state.results.length, 'video')} in this playlist`;
+    btn.hidden = false;
+    btn.disabled = fresh === 0;
+    btn.textContent = fresh === 0 ? '✓ All added' : `⬇ Add ${fresh === state.results.length ? 'all' : fresh} to USB`;
+  } else if (state.playlistUrl) {
+    summary.hidden = false;
+    el('search-summary-text').textContent = 'This video is part of a playlist.';
+    btn.hidden = true;
+    showPl.hidden = false;
+  } else {
+    summary.hidden = true;
+  }
 }
 
 function updateResultButtons(): void {
   document.querySelectorAll<HTMLElement>('#search-results .row[data-idx]').forEach(row => {
     const r = state.results[Number(row.dataset['idx'])];
     const slot = row.querySelector('.add-slot');
-    if (r && slot) slot.innerHTML = addButton(r);
+    if (!r || !slot) return;
+    const html = addButton(r);
+    if (slot.innerHTML === html) return; // unchanged: keep keyboard focus where it is
+    const hadFocus = slot.contains(document.activeElement);
+    slot.innerHTML = html;
+    if (hadFocus) slot.querySelector<HTMLButtonElement>('button')?.focus();
   });
+  if (state.results.length) renderSearchSummary();
+  updatePlayerAddButton();
 }
 
 function addResults(rs: YoutubeSearchResult[]): void {
-  if (!rs.length) return;
+  if (!rs.length) { toast('Everything here is already added.'); return; }
   api.add(rs.map(r => ({ url: r.url, title: r.title, thumbnail: r.thumbnail })))
     .then(({ added, skipped }) => {
-      if (added) toast(added === 1 ? `Added “${rs[0]!.title}”` : `Added ${added} songs`);
-      else if (skipped) toast('Already in your downloads');
+      const extra = skipped ? ` (${skipped} already added)` : '';
+      if (added === 1 && rs.length === 1) toast(`Added “${rs[0]!.title}”`);
+      else if (added) toast(`Added ${plural(added, 'song')}${extra}`);
+      else toast('Already in your downloads');
     })
     .catch(e => toast(errMsg(e), 'error'));
 }
@@ -658,13 +782,25 @@ function updateBadges(): void {
   if (errs > 0 && active === 0) { b.textContent = '!'; b.hidden = false; }
 }
 
+/** Why a downloaded song isn't being copied right now (null = it will be shortly). */
+function usbWaitReason(): string | null {
+  const u = state.usb;
+  switch (u.phase) {
+    case 'absent': return 'Downloaded · plug in your USB to copy it';
+    case 'unreadable': return 'Downloaded · waiting — your USB needs repair (see “On my USB”)';
+    case 'repairing': case 'formatting': return 'Downloaded · waiting for the USB repair to finish';
+    case 'ejecting': return 'Downloaded · USB is being ejected';
+    case 'ready': return u.drive?.readOnly ? 'Downloaded · the USB is write-protected (check its lock switch)' : null;
+  }
+}
+
 function statusText(i: QueueItem): string {
   const toolsReady = state.tools?.ready ?? true;
   switch (i.status) {
-    case 'pending':     return toolsReady ? 'Waiting…' : 'Waiting for downloader setup…';
+    case 'pending':     return i.error ? `Waiting — ${i.error}` : toolsReady ? 'Waiting…' : 'Waiting for downloader setup…';
     case 'downloading': return `Downloading… ${i.progress}%`;
     case 'converting':  return 'Converting to MP3…';
-    case 'waiting-usb': return i.error ? i.error : isReady(state.usb) ? 'Ready — copying shortly' : 'Downloaded · plug in your USB to copy it';
+    case 'waiting-usb': return usbWaitReason() ?? i.error ?? 'Ready — copying shortly';
     case 'copying':     return `Copying to USB… ${i.progress}%`;
     case 'complete':    return `✓ On your USB${i.usbFilename ? ` as ${i.usbFilename}` : ''}`;
     case 'error':       return i.error ?? 'Failed';
@@ -725,16 +861,23 @@ function renderQueue(): void {
   el('clear-finished-btn').hidden = finished.length === 0;
 
   const notice = el('queue-notice');
-  const usbFull = waiting.some(i => i.error);
-  if (usbFull) {
-    notice.hidden = false; notice.className = 'notice warn';
-    notice.textContent = 'Your USB is full. Delete some songs from “On my USB” and the rest will be copied automatically.';
-  } else if (waiting.length && !isReady(state.usb)) {
-    notice.hidden = false; notice.className = 'notice';
-    notice.textContent = `${plural(waiting.length, 'song')} downloaded and waiting. Plug in your USB and they’ll be copied automatically.`;
+  const waitReason = waiting.length ? usbWaitReason() : null;
+  const usbFull = isReady(state.usb) && waiting.some(i => i.error && /full/i.test(i.error));
+  const offline = q.some(i => i.status === 'pending' && i.error);
+  const brokenTool = state.tools?.tools.find(t => t.status === 'error');
+  const show = (cls: string, text: string) => { notice.hidden = false; notice.className = cls; notice.textContent = text; };
+  if (waitReason && state.usb.phase === 'absent') {
+    show('notice', `${plural(waiting.length, 'song')} downloaded and waiting. Plug in your USB and they’ll be copied automatically.`);
+  } else if (waitReason) {
+    show('notice warn', `${plural(waiting.length, 'song')} downloaded and waiting: ${waitReason.replace(/^Downloaded · /, '')}.`);
+  } else if (usbFull) {
+    show('notice warn', 'Your USB is full. Delete some songs from “On my USB” and the rest will be copied automatically.');
   } else if (state.tools && !state.tools.ready && active.length) {
-    notice.hidden = false; notice.className = 'notice';
-    notice.textContent = 'Setting up the downloader (first run only). Downloads will start by themselves in a moment.';
+    show(brokenTool ? 'notice warn' : 'notice', brokenTool
+      ? `The downloader isn’t ready: ${brokenTool.error ?? 'setup failed'} (Settings → “Check for updates now”).`
+      : 'Setting up the downloader (first run only). Downloads will start by themselves in a moment.');
+  } else if (offline) {
+    show('notice warn', 'No internet connection — downloads continue automatically when it’s back.');
   } else {
     notice.hidden = true;
   }
@@ -765,16 +908,32 @@ function loadBackup(): void {
 /** Lower-cased relative paths of songs on the stick (History stores relative paths). */
 function onUsbSet(): Set<string> { return new Set(state.songs.map(s => s.relPath.toLowerCase())); }
 
+/** Same rules as the main process (usbWriter.sanitizeFilename / health.legacySanitize). */
+function safeName(t: string): string {
+  return t.normalize('NFC').replace(/[\u0000-\u001f\u007f]/g, '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120).replace(/[. ]+$/g, '').replace(/^[. ]+/g, '') || 'Untitled';
+}
+function legacyName(t: string): string { return t.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 200); }
+
+/** Is this History song on the stick under any name it could have (incl. the old app's naming)? */
+function isOnUsb(b: BackupSong, onUsb = onUsbSet()): boolean {
+  return [b.filename, `${legacyName(b.title)}.mp3`, `${safeName(b.title)}.mp3`, `Music/${safeName(b.title)}.mp3`]
+    .some(n => onUsb.has(n.toLowerCase()));
+}
+
 function renderBackup(): void {
   const list = el('backup-list');
   if (!state.backupLoaded) { list.innerHTML = `<div class="loading-state"><div class="spinner"></div>Loading…</div>`; return; }
 
   const onUsb = onUsbSet();
-  const missing = state.backup.filter(b => !onUsb.has(b.filename.toLowerCase()));
+  const missing = state.backup.filter(b => !isOnUsb(b, onUsb));
   const btn = el<HTMLButtonElement>('restore-all-btn');
-  btn.disabled = !missing.length || !isReady(state.usb);
-  btn.textContent = !isReady(state.usb) ? '⬇ Plug in USB to restore' :
-    missing.length ? `⬇ Put ${plural(missing.length, 'missing song')} back on USB` : '✓ Everything is on your USB';
+  // Until the stick has been fully read (and old names matched), "missing"
+  // would wrongly be everything → duplicate downloads. Wait for it.
+  const settling = state.usb.activity === 'scan' || state.usb.healthRunning;
+  btn.disabled = !missing.length || !isReady(state.usb) || settling;
+  btn.textContent = !isReady(state.usb) ? '⬇ Plug in USB to restore'
+    : settling ? 'Checking what’s on your USB…'
+    : missing.length ? `⬇ Put ${plural(missing.length, 'missing song')} back on USB` : '✓ Everything is on your USB';
 
   if (!state.backup.length) {
     list.innerHTML = emptyState('📂', 'No history yet', 'Every song you add is remembered here, so you can restore it to a new USB later.', findMusicBtn);
@@ -785,7 +944,7 @@ function renderBackup(): void {
   if (!rows.length) { list.innerHTML = emptyState('🔎', 'Nothing matches your filter'); return; }
 
   list.innerHTML = rows.map(b => {
-    const there = isReady(state.usb) && onUsb.has(b.filename.toLowerCase());
+    const there = isReady(state.usb) && isOnUsb(b, onUsb);
     return `<div class="row" data-bid="${esc(b.id)}">
       ${b.thumbnail ? `<img class="row-thumb" src="${esc(b.thumbnail)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">` : '<div class="row-thumb"></div>'}
       <div class="row-body">
@@ -794,7 +953,7 @@ function renderBackup(): void {
       </div>
       <div class="row-actions">
         ${isReady(state.usb) ? `<span class="pill ${there ? 'ok' : ''}">${there ? 'On USB' : 'Not on USB'}</span>` : ''}
-        <button class="btn btn-ghost btn-sm" data-action="readd">⬇ Add again</button>
+        <button class="btn btn-ghost btn-sm" data-action="readd">${there ? 'Add another copy' : '⬇ Put on USB'}</button>
         <button class="btn-icon btn-danger" data-action="forget" title="Remove from history" aria-label="Remove from history">🗑</button>
       </div></div>`;
   }).join('');
@@ -812,18 +971,23 @@ function renderToolsUi(): void {
   const installing = t.tools.filter(x => x.status === 'installing');
   const broken = t.tools.filter(x => x.status === 'error');
   const banner = el('setup-banner');
+  const spinner = banner.querySelector<HTMLElement>('.spinner');
   if (installing.length) {
     banner.hidden = false;
     banner.className = 'banner banner-info';
     const cur = installing[0]!;
     el('setup-text').textContent = `First-time setup: downloading ${cur.label.split(' (')[0]}… (this happens once)`;
     el('setup-bar').style.width = `${cur.progress ?? 0}%`;
-    banner.querySelector('.spinner')?.removeAttribute('hidden');
+    el('setup-progress').hidden = false;
+    el('setup-retry-btn').hidden = true;
+    if (spinner) spinner.hidden = false;
   } else if (broken.length && !t.ready) {
     banner.hidden = false;
     banner.className = 'banner banner-warn';
     el('setup-text').textContent = `Couldn’t set up the downloader: ${broken[0]!.error ?? 'unknown error'}`;
-    el('setup-bar').style.width = '0%';
+    el('setup-progress').hidden = true;
+    el('setup-retry-btn').hidden = false;
+    if (spinner) spinner.hidden = true;
   } else {
     banner.hidden = true;
   }
@@ -886,10 +1050,12 @@ function bindEvents(): void {
 
   // Keyboard: Ctrl+F or "/" → search.
   document.addEventListener('keydown', e => {
+    if (document.querySelector('dialog[open]')) return; // never switch views behind a modal
     const inField = (e.target as HTMLElement).matches('input, textarea, select');
     if ((e.ctrlKey && e.key.toLowerCase() === 'f') || (e.key === '/' && !inField)) {
       e.preventDefault();
-      showView('search');
+      if (state.view === 'search') { const i = el<HTMLInputElement>('search-input'); i.focus(); i.select(); }
+      else showView('search');
     }
   });
 
@@ -908,7 +1074,7 @@ function bindEvents(): void {
           if (!okd) return;
           if (state.player.kind === 'usb' && state.player.key === rel) stopPlayer();
           (btn as HTMLButtonElement).disabled = true;
-          return api.deleteSong(rel).then(r => { if (!r.success) toast(r.error ?? 'Delete failed', 'error'); });
+          return api.deleteSong(rel, state.usb.drive?.id).then(r => { if (!r.success) toast(r.error ?? 'Delete failed', 'error'); });
         })
         .catch(err => toast(errMsg(err), 'error'));
     }
@@ -936,7 +1102,7 @@ function bindEvents(): void {
     if (state.player.kind === 'usb') stopPlayer();
     const btn = el<HTMLButtonElement>('eject-btn');
     btn.disabled = true;
-    api.ejectUsb()
+    api.ejectUsb(state.usb.drive?.id)
       .then(r => { if (!r.started) toast(r.error ?? 'Could not eject', 'error'); })
       .catch(e => toast(errMsg(e), 'error'))
       .finally(() => { btn.disabled = false; });
@@ -957,6 +1123,7 @@ function bindEvents(): void {
     const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
     if (!btn) return;
     if (btn.dataset['action'] === 'retry-search') { runSearch(state.lastQuery); return; }
+    if (btn.dataset['action'] === 'retry-setup') { void api.checkUpdates().catch(e => toast(errMsg(e), 'error')); return; }
     const row = btn.closest<HTMLElement>('.row[data-idx]');
     const r = row ? state.results[Number(row.dataset['idx'])] : undefined;
     if (!r) return;
@@ -964,16 +1131,24 @@ function bindEvents(): void {
     if (btn.dataset['action'] === 'add') addResults([r]);
   });
   el('add-all-btn').addEventListener('click', () => addResults(state.results.filter(r => resultState(r) === 'none')));
+  el('show-playlist-btn').addEventListener('click', () => { if (state.playlistUrl) runSearch(state.playlistUrl); });
 
   // ── Player ──
   el('player-close').addEventListener('click', stopPlayer);
   el('player-add-btn').addEventListener('click', () => {
     const p = state.player;
     if (p.kind === 'preview') addResults([{ id: '', url: p.key, title: p.title, thumbnail: p.thumb, duration: '', channelName: '' }]);
+    updatePlayerAddButton();
   });
   player().addEventListener('ended', () => { if (state.player.kind === 'usb') markPlaying(); });
   player().addEventListener('error', () => {
     if (!state.player.kind || !player().getAttribute('src')) return;
+    const p = state.player;
+    if (p.kind === 'preview' && !state.previewRetried) {
+      // The stream may have expired or been refused: get a fresh one and resume.
+      playPreview(p.key, p.title, p.thumb, Math.max(player().currentTime, 0.01));
+      return;
+    }
     toast(state.player.kind === 'preview' ? 'This preview can’t be played.' : 'Could not play this file.', 'error');
   });
 
@@ -1025,7 +1200,7 @@ function bindEvents(): void {
   });
   el('restore-all-btn').addEventListener('click', () => {
     const onUsb = onUsbSet();
-    const ids = state.backup.filter(b => !onUsb.has(b.filename.toLowerCase())).map(b => b.id);
+    const ids = state.backup.filter(b => !isOnUsb(b, onUsb)).map(b => b.id);
     api.restore(ids)
       .then(r => { toast(r.added ? `Restoring ${plural(r.added, 'song')} — see Downloads` : 'Nothing to restore'); if (r.added) showView('queue'); })
       .catch(err => toast(errMsg(err), 'error'));
@@ -1058,6 +1233,23 @@ function bindEvents(): void {
   });
   el('update-dismiss-btn').addEventListener('click', () => { el('update-banner').hidden = true; });
   el('recovered-dismiss-btn').addEventListener('click', () => { el('recovered-banner').hidden = true; });
+  el('setup-retry-btn').addEventListener('click', () => {
+    (el('setup-retry-btn') as HTMLButtonElement).disabled = true;
+    api.checkUpdates().catch(e => toast(errMsg(e), 'error'))
+      .finally(() => setTimeout(() => { (el('setup-retry-btn') as HTMLButtonElement).disabled = false; }, 3000));
+  });
+  // Back online after a failed first-time setup: retry right away.
+  window.addEventListener('online', () => {
+    if (state.tools?.tools.some(x => x.status === 'error')) void api.checkUpdates().catch(() => {});
+    void api.resumeDownloads().catch(() => {});
+  });
+  el('close-now-btn').addEventListener('click', () => {
+    const copying = state.usb.activity === 'copy';
+    void confirmDialog('Close now?',
+      copying ? 'The song being copied will be left unfinished on the USB; it is cleaned up and copied again next time.'
+        : 'The USB repair will stop partway. You can run it again later.', 'Close now')
+      .then(okd => { if (okd) void api.closeNow().catch(() => {}); });
+  });
 }
 
 // ============================================================
@@ -1071,7 +1263,7 @@ function boot(): void {
   showView(last === 'settings' ? 'library' : last);
   renderUsbPanel();
 
-  void api.getSettings().then(s => {
+  const loadSettings = (attempt = 0): void => { void api.getSettings().then(s => {
     state.settings = s;
     state.theme = s.theme;
     applyTheme();
@@ -1080,7 +1272,12 @@ function boot(): void {
       el('recovered-text').textContent = 'Some app data was damaged (probably by a crash or power cut) and was restored from an automatic backup copy.';
       el('recovered-banner').hidden = false;
     }
-  }).catch(() => applyTheme());
+  }).catch(() => {
+    applyTheme();
+    // The player needs the local server's port/token: keep trying.
+    if (attempt < 20) setTimeout(() => loadSettings(attempt + 1), 500);
+  }); };
+  loadSettings();
 
   void api.getUsbStatus().then(applyUsbStatus).catch(() => { /* push will arrive */ });
   void api.getQueue().then(q => { state.queue = q; onQueueChanged(); }).catch(() => { /* push will arrive */ });

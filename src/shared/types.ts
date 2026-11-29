@@ -39,6 +39,8 @@ export interface QueueItem {
   usbFilename?: string;
   /** Repair: damaged file on the stick this download replaces once copied. */
   replaceRelPath?: string;
+  /** …and the stick it is on (ignored on any other stick). */
+  replaceDriveId?: string;
   addedAt: number;
 }
 
@@ -70,6 +72,8 @@ export interface DriveInfo {
   freeBytes: number;
   /** False when the stick is attached but its file system can't be read. */
   readable: boolean;
+  /** Write-protected (lock switch) or a read-only file system. */
+  readOnly?: boolean;
   problem?: string;
 }
 
@@ -164,6 +168,17 @@ export interface ToolsStatus {
 
 export type Theme = 'dark' | 'light' | 'system';
 
+export interface SearchResponse {
+  results: YoutubeSearchResult[];
+  isLink: boolean;
+  isPlaylist: boolean;
+  /** Single video from a playlist link: the whole playlist, offered as a button. */
+  playlistUrl?: string;
+  error?: string;
+  /** AppError code, e.g. 'tools-not-ready' (search is retried automatically), 'network', 'video', 'cancelled'. */
+  errorCode?: string;
+}
+
 export interface AppSettings {
   theme: Theme;
   fileServerPort: number;
@@ -191,21 +206,25 @@ export type AppRPC = {
       selectDrive:          { params: { id: string }; response: UsbStatus };
       // Long-running: these return at once; the outcome arrives as a
       // `usbOperationResult` message (chkdsk can take many minutes).
-      ejectUsb:             { params: Empty; response: Started };
-      deleteSong:           { params: { relPath: string }; response: Ok };
+      ejectUsb:             { params: { driveId?: string }; response: Started };
+      // Destructive actions name the stick the user was looking at; they are
+      // refused if a different stick is selected by the time they run.
+      deleteSong:           { params: { relPath: string; driveId?: string }; response: Ok };
       checkUsbHealth:       { params: Empty; response: UsbStatus };
-      repairUsb:            { params: Empty; response: Started };
-      formatUsb:            { params: Empty; response: Started };
+      repairUsb:            { params: { driveId?: string }; response: Started };
+      formatUsb:            { params: { driveId?: string }; response: Started };
       // YouTube
-      searchYoutube:        { params: { query: string }; response: { results: YoutubeSearchResult[]; error?: string } };
+      searchYoutube:        { params: { query: string }; response: SearchResponse };
       /** Resolves the stream; `path` is then played via the local server. */
-      getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { path?: string; error?: string } };
+      getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { path?: string; error?: string; errorCode?: string } };
       // Queue
       addToQueue:           { params: { items: { url: string; title: string; thumbnail?: string }[] }; response: { added: number; skipped: number } };
       cancelQueueItem:      { params: { id: string }; response: Ok };
       retryQueueItem:       { params: { id: string }; response: Ok };
       removeQueueItem:      { params: { id: string }; response: Ok };
       clearFinished:        { params: Empty; response: Ok };
+      /** Connection is back: resume downloads paused for the network now. */
+      resumeDownloads:      { params: Empty; response: Ok };
       getQueue:             { params: Empty; response: QueueItem[] };
       // Backup
       getBackupList:        { params: Empty; response: BackupSong[] };
@@ -217,8 +236,10 @@ export type AppRPC = {
       getToolsStatus:       { params: Empty; response: ToolsStatus };
       /** Starts a check; progress/outcome arrive as `toolsStatusChanged`. */
       checkToolUpdates:     { params: Empty; response: Started };
-      // App update
+      // App update / closing
       applyUpdate:          { params: Empty; response: Ok };
+      /** Close even though a copy/repair is still running. */
+      closeNow:             { params: Empty; response: Empty };
     };
     messages: {
       log: { msg: string };
@@ -235,6 +256,8 @@ export type AppRPC = {
       updateAvailable:    { version: string };
       notify:             { msg: string; level: 'info' | 'error' };
       usbOperationResult: { op: UsbOperation; result: RepairResult };
+      /** The user closed the window during a copy/repair; we close when it ends. */
+      closePending:       { reason: 'copy' | 'repair' | 'format' };
     };
   }>;
 };
