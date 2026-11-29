@@ -73,8 +73,8 @@ export interface UsbCallbacks {
   onSpaceFreed: () => void;
   /** History entries were updated (file names reconciled). */
   onHistoryChanged: () => void;
-  /** Repair: queue fresh downloads that replace damaged files once copied. */
-  requeueReplacements: (items: { historyId: string; replaceRelPath: string }[]) => number;
+  /** Repair: queue fresh downloads that replace damaged files on `driveId` once copied. */
+  requeueReplacements: (items: { historyId: string; replaceRelPath: string }[], driveId: string) => number;
   /** Format: queue everything in History. */
   requeueAll: () => number;
 }
@@ -97,7 +97,9 @@ export class UsbController {
   private reselectUntil = 0;
   private missingPolls = 0;
   private lastFree = 0;
-  private polling = false;
+  private pollTask: Promise<void> | null = null;
+  /** Drive ids present when the last eject finished ("Safe to remove" stays until a new one appears). */
+  private idsAtEject: Set<string> | null = null;
   private scanTask: Promise<void> | null = null;
   private scanAgain = false;
   private readonly lock = new OpLock();
@@ -119,7 +121,17 @@ export class UsbController {
 
   /** The stick songs may be written to right now, if any. */
   writableDrive(): DriveInternal | null {
-    return this.phase === 'ready' ? this.drive : null;
+    return this.phase === 'ready' && !this.drive?.readOnly ? this.drive : null;
+  }
+
+  /** The stick that is attached, readable, and write-protected (songs wait). */
+  isWriteProtected(): boolean { return this.phase === 'ready' && !!this.drive?.readOnly; }
+
+  /** Has this stick (by id) been confirmed by the user's action? Rejects stale UI requests. */
+  private assertSameDrive(expectedId: string | undefined): void {
+    if (expectedId && this.drive?.id !== expectedId) {
+      throw new AppError('usb-absent', 'The USB changed since you clicked — please check which USB is selected and try again.');
+    }
   }
 
   isCopying(): boolean { return this.activity === 'copy'; }
@@ -131,7 +143,7 @@ export class UsbController {
     const avg = this.songs.length ? this.songs.reduce((s, x) => s + x.size, 0) / this.songs.length : 8 * 1024 * 1024;
     const strip = (x: DriveInternal): DriveInfo => ({
       id: x.id, path: x.path, label: x.label, fsType: x.fsType, totalBytes: x.totalBytes,
-      freeBytes: x.freeBytes, readable: x.readable, problem: x.problem,
+      freeBytes: x.freeBytes, readable: x.readable, readOnly: x.readOnly, problem: x.problem,
     });
     const ready = this.phase === 'ready' && d !== null;
     return {
@@ -153,15 +165,21 @@ export class UsbController {
 
   // ── detection ──────────────────────────────────────────────────────────
 
-  async poll(): Promise<void> {
-    if (this.polling || MAINTENANCE.includes(this.phase)) return;
-    this.polling = true;
+  /** Concurrent callers share one in-flight poll (so selectDrive sees its result). */
+  poll(): Promise<void> {
+    if (MAINTENANCE.includes(this.phase)) return Promise.resolve();
+    if (this.pollTask) return this.pollTask;
+    this.pollTask = this.pollOnce().finally(() => { this.pollTask = null; });
+    return this.pollTask;
+  }
+
+  private async pollOnce(): Promise<void> {
     try {
       const found = await detectDrives();
       if (found === null) return;                          // probe failed: keep current state
       if (MAINTENANCE.includes(this.phase)) return;        // maintenance began meanwhile
       this.drives = found;
-      if (this.ejectedLabel && found.length) this.ejectedLabel = undefined;
+      if (this.ejectedLabel && found.some(d => !this.idsAtEject?.has(d.id))) { this.ejectedLabel = undefined; this.idsAtEject = null; }
 
       const current = this.drive;
       const currentNow = current ? found.find(d => d.id === current.id) : undefined;
@@ -178,7 +196,11 @@ export class UsbController {
       const reselected = this.reselectPath ? found.find(d => d.path === this.reselectPath) : undefined;
       // While waiting for a just-repaired/formatted stick to come back, don't
       // fall back to some other attached stick.
-      const fallback = this.reselectPath ? null : found[0] ?? null;
+      // No saved choice: prefer a readable stick we've used before, then any
+      // readable removable stick, then a USB hard drive — never a RAW drive first.
+      const known = settings.get().knownDriveIds ?? [];
+      const rank = (d: DriveInternal) => (d.readable ? 4 : 0) + (known.includes(d.id) ? 2 : 0) + (d.fixedDisk ? 0 : 1);
+      const fallback = this.reselectPath ? null : [...found].sort((a, b) => rank(b) - rank(a))[0] ?? null;
       const chosen = found.find(d => d.id === pref) ?? currentNow ?? reselected ?? fallback;
       if (reselected && chosen === reselected) {
         // Same stick, possibly a new identity (formatting changes the serial).
@@ -200,8 +222,6 @@ export class UsbController {
       this.cb.onChange();
     } catch (e) {
       console.error('[usb] poll failed:', e);
-    } finally {
-      this.polling = false;
     }
   }
 
@@ -345,7 +365,9 @@ export class UsbController {
       const res = drive.readable
         ? await this.withUsb('health', () => this.computeHealth(drive, this.songs, this.lastScanErrors, ctrl.signal, yieldLock))
         : await this.computeHealth(drive, [], 0, ctrl.signal); // unreadable: report only, nothing is read
-      if (!ctrl.signal.aborted && this.drive?.id === drive.id) {
+      // Pulled out mid-check? Read errors would look like damage — discard.
+      const stillThere = (await detectDrives())?.some(d => d.id === drive.id) ?? true;
+      if (!ctrl.signal.aborted && this.drive?.id === drive.id && stillThere) {
         this.health = res.health;
         if (res.health.state !== 'ok') console.log(`[health] ${drive.path}: ${res.health.summary}`);
       }
@@ -358,17 +380,19 @@ export class UsbController {
     return this.health;
   }
 
-  /** User asked to re-check: fresh scan first, then the health check. */
+  /** User asked to re-check: fresh scan now; the health check continues in the background. */
   async recheck(): Promise<void> {
     await this.poll();
     if (this.phase === 'ready') await this.scan();
-    await this.runHealthCheck();
+    void this.runHealthCheck();
   }
 
   // ── user operations ────────────────────────────────────────────────────
 
-  async deleteSong(relPath: string): Promise<void> {
+  async deleteSong(relPath: string, expectedDriveId?: string): Promise<void> {
+    this.assertSameDrive(expectedDriveId);
     await this.withUsb('delete', async drive => {
+      if (expectedDriveId && drive.id !== expectedDriveId) throw new AppError('usb-absent', 'The USB changed — nothing was deleted.');
       try { await deleteFromUsb(drive.path, relPath); } catch (e) { throw usbFsError(e); }
       this.songs = this.songs.filter(s => s.relPath !== relPath);
       this.songsVersion++;
@@ -383,16 +407,20 @@ export class UsbController {
    * lock, then forgets the stick and re-detects it from scratch.
    */
   private async maintenance<T>(phase: 'ejecting' | 'repairing' | 'formatting', firstStep: string,
-    fn: (drive: DriveInternal) => Promise<T>): Promise<T> {
+    expectedDriveId: string | undefined, fn: (drive: DriveInternal) => Promise<T>): Promise<T> {
     const drive = this.drive;
     if (MAINTENANCE.includes(this.phase)) throw new AppError('usb-busy', 'Another USB operation is already running.');
     if (!drive) throw new AppError('usb-absent', 'No USB plugged in.');
+    this.assertSameDrive(expectedDriveId);
     this.healthAbort?.abort();
     this.maintenanceStep = firstStep;
     this.setPhase(phase);
     await this.lock.acquire(); // waits for an in-flight copy to complete
     try {
-      return await fn(drive);
+      // Still the same stick at that letter? (It could have been swapped while we waited.)
+      const now = (await detectDrives())?.find(d => d.path === drive.path);
+      if (!now || now.id !== drive.id) throw new AppError('usb-absent', 'The USB was removed or swapped — nothing was changed.');
+      return await fn(now);
     } finally {
       this.lock.release();
       this.maintenanceStep = undefined;
@@ -410,18 +438,19 @@ export class UsbController {
 
   private step(text: string): void { this.maintenanceStep = text; this.cb.onChange(); }
 
-  async eject(): Promise<void> {
+  async eject(expectedDriveId?: string): Promise<void> {
     const waiting = this.activity === 'copy';
-    await this.maintenance('ejecting', waiting ? 'Finishing the current copy, then ejecting…' : 'Ejecting…', async drive => {
+    await this.maintenance('ejecting', waiting ? 'Finishing the current copy, then ejecting…' : 'Ejecting…', expectedDriveId, async drive => {
       this.step('Ejecting…');
       await ejectDrive(drive);
       this.ejectedLabel = drive.label || drive.path;
+      this.idsAtEject = new Set(((await detectDrives()) ?? []).map(d => d.id));
     });
   }
 
-  async repair(): Promise<RepairResult> {
+  async repair(expectedDriveId?: string): Promise<RepairResult> {
     try {
-      return await this.maintenance('repairing', 'Checking the USB…', async drive => {
+      return await this.maintenance('repairing', 'Checking the USB…', expectedDriveId, async drive => {
         // Fresh look while holding the lock — never act on a stale report.
         const fresh = async (d: DriveInternal): Promise<UsbHealth> => {
           const stats = { errors: 0 };
@@ -431,17 +460,19 @@ export class UsbController {
         const health = await fresh(drive);
         return await repairUsb(drive, health, {
           setStep: t => this.step(t),
+          // After chkdsk the volume remounts; wait (≤ 30 s) until it is READABLE
+          // again. 'absent' means it was unplugged — never a reason to format.
           redetect: async () => {
-            await Bun.sleep(1500);
-            for (let i = 0; i < 10; i++) {
-              const d = (await detectDrives())?.find(x => x.id === drive.id || x.path === drive.path);
-              if (d) return d;
+            let last: DriveInternal | undefined;
+            for (let i = 0; i < 30; i++) {
               await Bun.sleep(1000);
+              last = (await detectDrives())?.find(x => x.id === drive.id || x.path === drive.path);
+              if (last?.readable) return { state: 'readable' as const, drive: last };
             }
-            return null;
+            return last ? { state: 'unreadable' as const, drive: last } : { state: 'absent' as const };
           },
           recheck: fresh,
-          requeueReplacements: items => this.cb.requeueReplacements(items),
+          requeueReplacements: (items, driveId) => this.cb.requeueReplacements(items, driveId),
         });
       });
     } catch (e) {
@@ -449,9 +480,9 @@ export class UsbController {
     }
   }
 
-  async format(): Promise<RepairResult> {
+  async format(expectedDriveId?: string): Promise<RepairResult> {
     try {
-      return await this.maintenance('formatting', 'Formatting the USB (Windows will ask for permission)…', async drive => {
+      return await this.maintenance('formatting', 'Formatting the USB (Windows will ask for permission)…', expectedDriveId, async drive => {
         const r = await formatUsb(drive, drive.readable ? drive.label : 'MUSIC');
         if (r.cancelled) return { success: false, cancelled: true, summary: 'Formatting needs your permission — choose “Yes” when Windows asks.' };
         if (!r.ok) {

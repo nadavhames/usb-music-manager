@@ -96,6 +96,29 @@ a FIFO lock:
 - **Failed probes don't count.** A failed detection (`detectDrives()` →
   `null`) is never treated as a removal.
 
+## App lifecycle
+
+- **One instance.** `index.ts` is a tiny bootstrap that takes `instance.lock`
+  (atomic create plus a heartbeat) *before* loading the app. A second launch
+  asks the running window to come to the front, then exits. Without this, two
+  copies would both copy songs and write the same data files, and the second
+  copy's startup recovery would delete the first copy's in-progress downloads.
+  A lock whose heartbeat stopped (a crashed app) is taken over.
+- **Child processes die with the app.** Every child (yt-dlp, and the
+  ffmpeg/node it starts) is placed in a Windows Job Object with
+  KILL_ON_JOB_CLOSE, so closing or crashing never leaves ffmpeg burning CPU.
+  The same job applies Above Normal priority to the whole process tree, and
+  stops a crashing child from popping a "stopped working" dialog.
+- **Closing waits for anything touching the stick.** Closing the window while
+  a song is being written to the stick, or during a repair or format, waits
+  for that step to finish. A banner explains why and offers "Close now".
+  Downloads simply stop and resume on the next launch. App updates also wait
+  for an in-flight copy.
+- **Offline.** Songs wait as "pending — no internet" rather than failing. The
+  download worker backs off (30 s → 5 min) and resumes at once when Windows
+  reports the connection is back. First-time setup retries the same way and
+  has a "Try again" button.
+
 ## Error handling
 
 `errors.ts` defines `AppError(code, message, detail)`:
@@ -277,6 +300,44 @@ recovery happened.
 | Queue lost on restart | Persistent queue; finished downloads wait for the stick without re-downloading |
 | Damaged or unreadable sticks were invisible | Health check with one-click Repair |
 | Theme only dark/light | System / dark / light |
+
+### Full flow audit
+
+The user flows were traced end to end in four groups, three of them by
+independent reviewers:
+1. Finding, previewing and adding music.
+2. The download queue.
+3. The stick, repair and History.
+4. Startup, shutdown and updates.
+
+Fixes from that pass include:
+- **Erasing a stick:** a stick that was merely unplugged during repair is
+  never offered for formatting. The format dialog names the drive and states
+  that it erases everything. Formatting is never started automatically.
+- **Wrong stick:** destructive actions carry the id of the stick the user was
+  looking at, and the stick is re-checked at that drive letter right before
+  acting.
+- **Mac/Linux/BitLocker drives:** they're flagged as "not damaged — don't
+  format".
+- **Write-protected sticks:** they're detected. Songs wait with a note instead
+  of failing.
+- **Damaged-song replacement:** it's tied to the stick it was found on, and it
+  falls back to a normal copy if the damaged file's folder is gone.
+- **History after a copy:** History is pushed to the UI immediately, so
+  search and History show "On USB" right away and nothing gets re-downloaded.
+- **Old file names:** "Put missing songs back" stays disabled until the stick
+  has been fully read and the old version's names matched.
+- **Stalls and offline:** a stalled download reads as a network wait, not a
+  cryptic error. Age-restricted and bot-check errors no longer switch yt-dlp
+  to nightly.
+- **Search:** link detection moved to the main process ("youtube rewind" is a
+  search, not a link). Channel links list their videos and can never download
+  a whole channel.
+- **Preview:** each preview gets a fresh stream after 30 minutes. A preview
+  that's already playing keeps working for hours, and a failed stream is
+  re-fetched and resumed where it stopped.
+- **Large queues:** the Downloads list no longer rebuilds hundreds of rows on
+  every USB poll. Batched updates and compact JSON keep a big queue cheap.
 
 ### Possible next steps
 - Per-song artist/title editing before copying (ID3 tags).

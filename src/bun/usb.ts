@@ -29,7 +29,8 @@ const MAX_SONGS = 20_000;
 
 /** Internal drive info with fields the UI does not need. */
 export interface DriveInternal extends DriveInfo {
-  device?: string; // Linux block device, for eject
+  device?: string;     // Linux block device, for eject
+  fixedDisk?: boolean; // reports as a fixed disk (USB HDD/SSD) rather than a removable stick
 }
 
 // --------------------------------------------------------------------------
@@ -80,8 +81,10 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
       drives.push({
         id: `letter-${letter}`, path: root, label: model || 'USB drive', fsType: 'RAW',
         totalBytes: 0, freeBytes: 0, readable: false,
-        problem: volErr === 1005 ? 'Windows doesn’t recognise the file system on this USB.'
-          : `Windows can’t read this USB (error ${volErr}).`,
+        problem: volErr === 1005
+          ? 'Windows doesn’t recognise the format of this drive. If it came from a Mac or Linux computer, or is encrypted (BitLocker), it isn’t damaged — don’t repair or format it here.'
+          : `Windows can’t read this drive (error ${volErr}).`,
+        fixedDisk: type === DRIVE_FIXED,
       });
       continue;
     }
@@ -95,6 +98,9 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
       totalBytes,
       freeBytes: Number(new DataView(avail.buffer).getBigUint64(0, true)),
       readable: true,
+      // FILE_READ_ONLY_VOLUME: lock switch on the stick or a read-only file system.
+      readOnly: (new DataView(flags.buffer).getUint32(0, true) & 0x00080000) !== 0,
+      fixedDisk: type === DRIVE_FIXED,
     });
   }
   return drives;
@@ -198,13 +204,19 @@ export async function fastDetection(): Promise<boolean> {
 // Public: scanning
 // --------------------------------------------------------------------------
 
+/** Read errors that indicate file-system damage. Permission-restricted folders (EACCES/EPERM on an NTFS drive) don't. */
+function countError(stats: { errors: number }, e: unknown): void {
+  const code = (e as NodeJS.ErrnoException)?.code;
+  if (code !== 'EACCES' && code !== 'EPERM' && code !== 'ENOENT') stats.errors++;
+}
+
 export async function scanAudioFiles(root: string, stats: { errors: number } = { errors: 0 }): Promise<Song[]> {
   const songs: Song[] = [];
 
   const walk = async (dir: string, depth: number): Promise<void> => {
     if (songs.length >= MAX_SONGS) return;
     let entries;
-    try { entries = await readdir(dir, { withFileTypes: true }); } catch { stats.errors++; return; }
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch (e) { countError(stats, e); return; }
 
     const files: string[] = [];
     const dirs: string[] = [];
@@ -222,7 +234,7 @@ export async function scanAudioFiles(root: string, stats: { errors: number } = {
     const CONC = 8;
     for (let i = 0; i < files.length && songs.length < MAX_SONGS; i += CONC) {
       const batch = await Promise.all(files.slice(i, i + CONC).map(async f => {
-        try { return { f, size: (await stat(f)).size }; } catch { stats.errors++; return null; }
+        try { return { f, size: (await stat(f)).size }; } catch (e) { countError(stats, e); return null; }
       }));
       for (const b of batch) {
         if (!b) continue;

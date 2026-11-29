@@ -24,6 +24,9 @@ export interface Kernel32 {
   CloseHandle(h: number): number;
   OpenProcess(access: number, inherit: number, pid: number): number | null;
   SetPriorityClass(h: number, cls: number): number;
+  CreateJobObjectW(attrs: null, name: null): number | null;
+  SetInformationJobObject(job: number, infoClass: number, info: Uint8Array, len: number): number;
+  AssignProcessToJobObject(job: number, proc: number): number;
   CreateToolhelp32Snapshot(flags: number, pid: number): number | null;
   Process32FirstW(h: number, entry: Uint8Array): number;
   Process32NextW(h: number, entry: Uint8Array): number;
@@ -48,6 +51,9 @@ export async function kernel32(): Promise<Kernel32 | null> {
       CloseHandle:           { args: [T.ptr], returns: T.i32 },
       OpenProcess:           { args: [T.u32, T.i32, T.u32], returns: T.ptr },
       SetPriorityClass:      { args: [T.ptr, T.u32], returns: T.i32 },
+      CreateJobObjectW:      { args: [T.ptr, T.ptr], returns: T.ptr },
+      SetInformationJobObject: { args: [T.ptr, T.i32, T.ptr, T.u32], returns: T.i32 },
+      AssignProcessToJobObject: { args: [T.ptr, T.ptr], returns: T.i32 },
       CreateToolhelp32Snapshot: { args: [T.u32, T.u32], returns: T.ptr },
       Process32FirstW:       { args: [T.ptr, T.ptr], returns: T.i32 },
       Process32NextW:        { args: [T.ptr, T.ptr], returns: T.i32 },
@@ -143,6 +149,61 @@ export async function boostSelf(): Promise<void> {
   // A real handle via OpenProcess: GetCurrentProcess()'s pseudo-handle (-1)
   // does not survive the round trip through a JS number.
   if (await kernel32()) boostPid(process.pid);
+}
+
+// --------------------------------------------------------------------------
+// Job Object: children die with us, and run at Above Normal
+//
+// Every child (yt-dlp, and the ffmpeg/node it starts — job membership is
+// inherited) goes into one job with:
+//   KILL_ON_JOB_CLOSE      — when this app exits or crashes, Windows kills
+//                            them; no orphaned ffmpeg burning CPU.
+//   PRIORITY_CLASS         — all of them, grandchildren included, run at
+//                            Above Normal (plain priority isn't inherited).
+//   DIE_ON_UNHANDLED_EXCEPTION — a crashing child just exits instead of
+//                            popping a "stopped working" dialog.
+// --------------------------------------------------------------------------
+
+const JobObjectExtendedLimitInformation = 9;
+const JOB_OBJECT_LIMIT_PRIORITY_CLASS = 0x00000020;
+const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x00000400;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+const PROCESS_TERMINATE = 0x0001;
+const PROCESS_SET_QUOTA = 0x0100;
+
+let job: number | null | undefined;
+
+function getJob(k: Kernel32): number | null {
+  if (job !== undefined) return job;
+  job = null;
+  const h = k.CreateJobObjectW(null, null);
+  if (isBadHandle(h)) return null;
+  // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, x64: 144 bytes. BasicLimitInformation
+  // .LimitFlags at offset 16, .PriorityClass at offset 56.
+  const info = new Uint8Array(144);
+  const dv = new DataView(info.buffer);
+  dv.setUint32(16, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, true);
+  dv.setUint32(56, ABOVE_NORMAL_PRIORITY_CLASS, true);
+  if (!k.SetInformationJobObject(h!, JobObjectExtendedLimitInformation, info, info.length)) {
+    console.warn('[winapi] could not configure job object; falling back to per-process priority');
+    k.CloseHandle(h!);
+    return null;
+  }
+  job = h; // intentionally never closed: closing it is what kills the children
+  return job;
+}
+
+/**
+ * Put a freshly spawned child into the app's job. Returns false if that
+ * wasn't possible (caller then boosts priority per process instead).
+ */
+export function adoptChild(pid: number): boolean {
+  if (!lib) return false;
+  const j = getJob(lib);
+  if (j === null) return false;
+  const h = lib.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+  if (isBadHandle(h)) return false;
+  try { return lib.AssignProcessToJobObject(j, h!) !== 0; } finally { lib.CloseHandle(h!); }
 }
 
 /** Children do NOT inherit ABOVE_NORMAL on Windows, so set it per process. */

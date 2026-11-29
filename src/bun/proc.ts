@@ -14,7 +14,7 @@
  */
 
 import { IS_WIN } from './paths';
-import { boostPid, descendantPids } from './winapi';
+import { adoptChild, boostPid, descendantPids } from './winapi';
 
 export interface RunOptions {
   signal?: AbortSignal;
@@ -28,8 +28,8 @@ export interface RunOptions {
   /** Keep at most this many chars of stdout (default 8 MB). */
   maxStdout?: number;
   /**
-   * Raise this process (and, every few seconds, any processes it starts —
-   * ffmpeg, node) to Above Normal priority on Windows.
+   * Fallback only (when the Job Object is unavailable): raise this process
+   * and its children to Above Normal. Default true.
    */
   boost?: boolean;
 }
@@ -53,10 +53,13 @@ export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<
   });
 
   const boostTimers: ReturnType<typeof setInterval>[] = [];
-  if (IS_WIN && opts.boost !== false) {
-    boostPid(proc.pid);
-    // Windows doesn't pass ABOVE_NORMAL down to grandchildren; catch them.
-    boostTimers.push(setInterval(() => { for (const p of descendantPids(proc.pid)) boostPid(p); }, 3000));
+  if (IS_WIN) {
+    // Normally the job does everything: dies with us, Above Normal for the
+    // whole process tree. Fallback if the job couldn't be used.
+    if (!adoptChild(proc.pid) && opts.boost !== false) {
+      boostPid(proc.pid);
+      boostTimers.push(setInterval(() => { for (const p of descendantPids(proc.pid)) boostPid(p); }, 3000));
+    }
   }
 
   let killed = false;

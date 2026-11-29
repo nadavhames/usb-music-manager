@@ -653,3 +653,5 @@ code {
 .health-list { font-size: 12px; color: var(--text-muted); max-height: 160px; overflow: auto; padding-left: 18px; }
 .health-list li { margin: 2px 0; }
 .usb-indicator.warn { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
+
+.history-chip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
