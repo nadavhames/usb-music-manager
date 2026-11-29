@@ -13,6 +13,9 @@ player, …) without thinking about file formats, folders or tools.
 - **USB health check & repair** — damaged sticks (including ones written by
   v0.0.x of this app) are detected when plugged in and can be repaired in one
   click; damaged songs are re-downloaded automatically.
+- **Made for running MP3 players** — every song gets even volume, the talking
+  and intros of music videos cut out (SponsorBlock), no dead silence at the
+  start or end, and tags/cover art that cheap players read reliably.
 - **Zero maintenance** — yt-dlp, ffmpeg and Node.js are installed and kept up
   to date automatically (checksum-verified).
 

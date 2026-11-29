@@ -25,16 +25,16 @@ with this repository, and say "what does this mean / please fix it".
 
 | Letter | Where | Code path |
 | --- | --- | --- |
-| S | Searching YouTube | `ytdlp.ts searchYoutube` via `app.ts searchYoutube` |
-| P | Previewing a song | `ytdlp.ts getPreview`, `app.ts proxyPreview` |
-| D | Downloading / converting a song | `queue.ts downloadOne/onDownloadError`, `ytdlp.ts runDownload` |
+| S | Searching YouTube | `ytdlp.ts searchYoutube` via `rpc.ts` |
+| P | Previewing a song | `ytdlp.ts getPreview`, `fileServer.ts proxyPreview` |
+| D | Downloading / converting a song | `queue.ts downloadOne/onDownloadError`, `ytdlp.ts runDownload`, `convert.ts encodeMp3` |
 | C | Copying a song onto the USB | `queue.ts copyOne`, `usbWriter.ts copyToUsb` |
 | U | Other USB actions: delete, eject, scan, open | `usbController.ts`, `usbWriter.ts` |
 | R | Repairing a USB | `repair.ts repairUsb` |
 | F | Formatting a USB | `repair.ts formatUsb` |
 | T | Setting up / updating yt-dlp, ffmpeg, Node.js | `tools.ts doEnsure` |
-| H | History export / import | `data.ts`, `app.ts exportHistory/importHistory` |
-| A | Anything else (app update, reports…) | `app.ts` |
+| H | History export / import | `data.ts`, `rpc.ts` (export/import handlers) |
+| A | Anything else (app update, reports…) | `rpc.ts`, `appUpdate.ts`, `support.ts` |
 
 ## Kinds (two digits)
 

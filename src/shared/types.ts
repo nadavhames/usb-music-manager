@@ -193,8 +193,17 @@ export interface SearchResponse {
   incident?: string;
 }
 
+/** How songs are converted (Settings → Songs). */
+export interface SoundOptions {
+  /** Level every song to the same loudness. */
+  evenVolume: boolean;
+  /** Cut non-music parts of music videos (SponsorBlock) and leading/trailing silence. */
+  skipNonMusic: boolean;
+}
+
 export interface AppSettings {
   theme: Theme;
+  sound: SoundOptions;
   fileServerPort: number;
   fileServerToken: string;
   appVersion: string;
@@ -259,6 +268,7 @@ export type AppRPC = {
       // Settings / tools
       getSettings:          { params: Empty; response: AppSettings };
       setTheme:             { params: { theme: Theme }; response: Empty };
+      setSound:             { params: Partial<SoundOptions>; response: SoundOptions };
       getToolsStatus:       { params: Empty; response: ToolsStatus };
       /** Starts a check; progress/outcome arrive as `toolsStatusChanged`. */
       checkToolUpdates:     { params: Empty; response: Started };
