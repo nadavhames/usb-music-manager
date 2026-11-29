@@ -1,0 +1,41 @@
+import { describe, expect, test } from 'bun:test';
+import { friendlyError, formatDuration, isUrl } from '../src/bun/ytdlp';
+import { looksLikeStaleYtdlp } from '../src/bun/tools';
+import { videoKey } from '../src/bun/data';
+
+describe('friendlyError', () => {
+  test('maps common yt-dlp failures to plain language', () => {
+    expect(friendlyError('ERROR: [youtube] abc: Video unavailable')).toMatch(/no longer available/);
+    expect(friendlyError('ERROR: [youtube] abc: Sign in to confirm your age')).toMatch(/Age-restricted/);
+    expect(friendlyError("ERROR: [youtube] abc: Sign in to confirm you’re not a bot")).toMatch(/temporarily blocking/);
+    expect(friendlyError('urlopen error [Errno 11001] getaddrinfo failed')).toMatch(/Network/);
+  });
+  test('falls back to the last ERROR line without the noisy prefix', () => {
+    expect(friendlyError('[info] x\nERROR: [youtube] dQw4w9WgXcQ: Something odd')).toBe('Something odd');
+  });
+});
+
+describe('self-heal detection', () => {
+  test('recognises errors fixed by updating yt-dlp', () => {
+    expect(looksLikeStaleYtdlp('ERROR: Unable to extract player response')).toBe(true);
+    expect(looksLikeStaleYtdlp('WARNING: nsig extraction failed')).toBe(true);
+    expect(looksLikeStaleYtdlp('ERROR: Private video')).toBe(false);
+  });
+});
+
+describe('helpers', () => {
+  test('videoKey normalises URL variants', () => {
+    for (const u of ['https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1', 'https://youtu.be/dQw4w9WgXcQ', 'https://m.youtube.com/shorts/dQw4w9WgXcQ'])
+      expect(videoKey(u)).toBe('dQw4w9WgXcQ');
+  });
+  test('formatDuration', () => {
+    expect(formatDuration(65)).toBe('1:05');
+    expect(formatDuration(3725)).toBe('1:02:05');
+    expect(formatDuration(undefined)).toBe('');
+  });
+  test('isUrl', () => {
+    expect(isUrl('https://youtube.com/playlist?list=x')).toBe(true);
+    expect(isUrl('youtu.be/abc')).toBe(true);
+    expect(isUrl('daft punk')).toBe(false);
+  });
+});

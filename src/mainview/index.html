@@ -7,176 +7,178 @@
   <link rel="stylesheet" href="views://mainview/index.css" />
 </head>
 <body>
-  <div class="update-banner" id="update-banner" style="display:none">
-    <span id="update-banner-text">🚀 A new version is available!</span>
-    <button class="btn btn-primary btn-sm" id="update-install-btn">Update &amp; Restart</button>
+  <!-- App update -->
+  <div class="banner banner-info" id="update-banner" hidden>
+    <span id="update-banner-text">A new version is available.</span>
+    <button class="btn btn-primary btn-sm" id="update-install-btn">Update &amp; restart</button>
     <button class="btn btn-ghost btn-sm" id="update-dismiss-btn">Later</button>
+  </div>
+
+  <!-- First-run / repair setup of yt-dlp, ffmpeg, Node.js -->
+  <div class="banner banner-info" id="setup-banner" hidden>
+    <span class="spinner"></span>
+    <span id="setup-text">Setting up the downloader…</span>
+    <div class="setup-progress"><div class="progress-bar" id="setup-bar"></div></div>
+  </div>
+
+  <!-- Data recovered from backup copy -->
+  <div class="banner banner-warn" id="recovered-banner" hidden>
+    <span id="recovered-text"></span>
+    <button class="btn btn-ghost btn-sm" id="recovered-dismiss-btn">OK</button>
   </div>
 
   <div id="app">
     <aside class="sidebar">
       <div class="sidebar-header">
-        <span class="app-icon">🎵</span>
+        <span class="app-icon" aria-hidden="true">🎵</span>
         <span class="app-name">USB Music</span>
       </div>
 
-      <nav class="nav-list">
-        <button class="nav-item active" data-view="library">
-          <span class="nav-icon">💿</span>
-          <span>Library</span>
-        </button>
-        <button class="nav-item" data-view="search">
-          <span class="nav-icon">🔍</span>
-          <span>Search</span>
-        </button>
-        <button class="nav-item" data-view="queue">
-          <span class="nav-icon">⬇</span>
-          <span>Queue</span>
-          <span class="badge" id="queue-badge" style="display:none">0</span>
-        </button>
-        <button class="nav-item" data-view="backup">
-          <span class="nav-icon">🗂</span>
-          <span>Backup</span>
-        </button>
-        <button class="nav-item" data-view="settings">
-          <span class="nav-icon">⚙</span>
-          <span>Settings</span>
-        </button>
+      <nav class="nav-list" aria-label="Main">
+        <button class="nav-item" data-view="search"><span class="nav-icon" aria-hidden="true">🔍</span><span>Find music</span></button>
+        <button class="nav-item active" data-view="library"><span class="nav-icon" aria-hidden="true">💿</span><span>On my USB</span></button>
+        <button class="nav-item" data-view="queue"><span class="nav-icon" aria-hidden="true">⬇</span><span>Downloads</span><span class="badge" id="queue-badge" hidden>0</span></button>
+        <button class="nav-item" data-view="backup"><span class="nav-icon" aria-hidden="true">🗂</span><span>History</span></button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span>Settings</span><span class="badge badge-warn" id="settings-badge" hidden>!</span></button>
       </nav>
 
-      <div class="usb-status-bar" id="usb-status-bar">
-        <div class="usb-indicator" id="usb-indicator"></div>
-        <div class="usb-info" id="usb-info">Scanning…</div>
+      <div class="usb-panel" id="usb-panel">
+        <div class="usb-row">
+          <div class="usb-indicator" id="usb-indicator"></div>
+          <div class="usb-info">
+            <div class="usb-name" id="usb-name">Looking for USB…</div>
+            <div class="usb-sub" id="usb-sub"></div>
+          </div>
+        </div>
+        <select class="drive-select" id="drive-select" hidden aria-label="Choose USB drive"></select>
+        <div class="usb-busy" id="usb-busy" hidden>⚠ Copying — don’t unplug</div>
+        <button class="btn btn-ghost btn-sm usb-eject" id="eject-btn" hidden>⏏ Safely remove</button>
       </div>
     </aside>
 
     <main class="content">
-      <!-- Library View -->
+      <!-- On my USB -->
       <section class="view active" id="view-library">
         <header class="view-header">
-          <h1>Library</h1>
-          <div class="usb-space-card" id="space-card" style="display:none">
+          <h1>On my USB</h1>
+          <input class="filter-input" id="library-filter" type="search" placeholder="Filter songs…" autocomplete="off" hidden />
+          <button class="btn-icon" id="refresh-usb-btn" title="Re-read the USB and check it for problems" aria-label="Refresh and check">⟳</button>
+          <div class="usb-space-card" id="space-card" hidden>
             <div class="space-bar-wrap"><div class="space-bar" id="space-bar"></div></div>
             <div class="space-labels">
               <span id="space-free">–</span>
-              <span id="space-fits">Fits ~<b id="space-fits-count">–</b> songs</span>
+              <span id="space-fits"></span>
             </div>
           </div>
         </header>
-        <!-- Fix #5: min-height:0 on list so flex overflow works -->
-        <div class="song-list" id="song-list">
-          <div class="empty-state">
-            <div class="empty-icon">🔌</div>
-            <p>Connect your USB device to see songs.</p>
-          </div>
-        </div>
-        <!-- Fix #6: playback bar uses style not hidden attr; always in flow -->
-        <div class="playback-bar" id="playback-bar" style="display:none">
-          <audio id="audio-player" controls></audio>
-          <div class="now-playing">
-            <span class="now-playing-label">Now playing:</span>
-            <span id="now-playing-title">–</span>
-          </div>
-          <button class="btn-icon" id="stop-playback" title="Stop">⏹</button>
-        </div>
+        <div class="notice health" id="health-notice" hidden></div>
+        <div class="list-summary" id="library-summary" hidden></div>
+        <div class="list" id="song-list"></div>
       </section>
 
-      <!-- Search View -->
+      <!-- Find music -->
       <section class="view" id="view-search">
         <header class="view-header">
-          <h1>YouTube Search</h1>
+          <h1>Find music</h1>
           <form class="search-form" id="search-form">
-            <input class="search-input" id="search-input" type="text" placeholder="Search YouTube…" autocomplete="off" />
-            <button class="btn btn-primary" type="submit">Search</button>
+            <input class="search-input" id="search-input" type="search"
+              placeholder="Song, artist — or paste a YouTube link / playlist" autocomplete="off" />
+            <button class="btn btn-primary" type="submit" id="search-btn">Search</button>
           </form>
         </header>
-        <!-- Fix #8: recent searches -->
-        <div class="search-history" id="search-history" style="display:none">
+        <div class="search-history" id="search-history" hidden>
           <span class="search-history-label">Recent:</span>
           <div class="search-history-chips" id="search-history-chips"></div>
+          <button class="link-btn" id="clear-history-btn">clear</button>
         </div>
-        <div class="search-results" id="search-results">
-          <div class="empty-state">
-            <div class="empty-icon">🎧</div>
-            <p>Search for songs to preview and download.</p>
-          </div>
+        <div class="list-summary" id="search-summary" hidden>
+          <span id="search-summary-text"></span>
+          <button class="btn btn-primary btn-sm" id="add-all-btn">⬇ Add all to USB</button>
         </div>
-        <!-- Preview player -->
-        <div class="playback-bar" id="preview-bar" style="display:none">
-          <audio id="preview-player" controls autoplay></audio>
-          <div class="now-playing">
-            <span class="now-playing-label">Previewing:</span>
-            <span id="preview-title">–</span>
-          </div>
-          <button class="btn-icon" id="stop-preview" title="Stop">⏹</button>
-        </div>
+        <div class="list" id="search-results"></div>
       </section>
 
-      <!-- Queue View -->
+      <!-- Downloads -->
       <section class="view" id="view-queue">
         <header class="view-header">
-          <h1>Download Queue</h1>
-          <div id="usb-full-warning" class="warning-banner" style="display:none">
-            ⚠ USB is full — queued tracks will download once you free up space.
-          </div>
-          <button class="btn btn-primary" id="process-queue-btn">▶ Download to USB</button>
+          <h1>Downloads</h1>
+          <span class="header-note" id="queue-summary"></span>
+          <button class="btn btn-ghost btn-sm" id="clear-finished-btn" hidden>Clear finished</button>
         </header>
-        <div class="queue-list" id="queue-list">
-          <div class="empty-state">
-            <div class="empty-icon">✅</div>
-            <p>Queue is empty. Search for songs to add.</p>
-          </div>
-        </div>
+        <div class="notice" id="queue-notice" hidden></div>
+        <div class="list" id="queue-list"></div>
       </section>
 
-      <!-- Backup View -->
+      <!-- History -->
       <section class="view" id="view-backup">
         <header class="view-header">
-          <h1>Song Backup</h1>
-          <p class="view-subtitle">All songs you've downloaded, sorted by date. Re-add them to the queue if your USB is lost.</p>
+          <h1>History</h1>
+          <input class="filter-input" id="backup-filter" type="search" placeholder="Filter…" autocomplete="off" />
+          <button class="btn btn-primary btn-sm" id="restore-all-btn" disabled>⬇ Put missing songs back on USB</button>
+          <p class="view-subtitle">Every song you’ve added. Lost or replaced your USB? One click puts them all back.</p>
         </header>
-        <div class="backup-list" id="backup-list">
-          <div class="empty-state">
-            <div class="empty-icon">📂</div>
-            <p>No songs downloaded yet.</p>
-          </div>
-        </div>
+        <div class="list" id="backup-list"></div>
       </section>
 
-      <!-- Settings View -->
+      <!-- Settings -->
       <section class="view" id="view-settings">
-        <header class="view-header">
-          <h1>Settings</h1>
-        </header>
+        <header class="view-header"><h1>Settings</h1></header>
         <div class="settings-body">
           <div class="settings-section">
             <h2>Appearance</h2>
-            <label class="setting-row">
+            <div class="setting-row">
               <span>Theme</span>
-              <div class="toggle-group">
-                <button class="toggle-btn active" data-theme-btn="dark">Dark</button>
+              <div class="toggle-group" role="group" aria-label="Theme">
+                <button class="toggle-btn" data-theme-btn="system">System</button>
+                <button class="toggle-btn" data-theme-btn="dark">Dark</button>
                 <button class="toggle-btn" data-theme-btn="light">Light</button>
               </div>
-            </label>
+            </div>
           </div>
 
           <div class="settings-section">
-            <h2>yt-dlp</h2>
-            <div class="setting-row">
-              <div>
-                <!-- Fix #3: shows version or "not installed" on load -->
-                <div>Version: <code id="ytdlp-version">checking…</code></div>
-                <div class="hint">yt-dlp must be updated regularly to keep working with YouTube.<br>
-                  If not installed, clicking Update will download it automatically.</div>
-              </div>
-              <button class="btn btn-primary" id="update-ytdlp-btn">Update yt-dlp</button>
+            <h2>Downloader components</h2>
+            <p class="hint section-hint">These are installed and kept up to date automatically — you don’t need to do anything.</p>
+            <div class="tools-list" id="tools-list"></div>
+            <div class="setting-actions">
+              <button class="btn btn-ghost btn-sm" id="check-updates-btn">Check for updates now</button>
+              <span class="hint" id="check-updates-result"></span>
             </div>
-            <div id="update-result" class="update-result" style="display:none"></div>
+          </div>
+
+          <div class="settings-section">
+            <h2>About</h2>
+            <div class="setting-row"><span>App version</span><code id="app-version">–</code></div>
           </div>
         </div>
       </section>
     </main>
   </div>
+
+  <!-- One shared player for USB songs and YouTube previews -->
+  <div class="player-bar" id="player-bar" hidden>
+    <div class="now-playing">
+      <span class="now-playing-label" id="player-label">Playing</span>
+      <span class="now-playing-title" id="player-title">–</span>
+    </div>
+    <audio id="player" controls preload="none"></audio>
+    <button class="btn btn-primary btn-sm" id="player-add-btn" hidden>⬇ Add to USB</button>
+    <button class="btn-icon" id="player-close" title="Stop" aria-label="Stop">✕</button>
+  </div>
+
+  <!-- Confirm dialog (non-blocking replacement for window.confirm) -->
+  <dialog class="modal" id="confirm-dialog">
+    <form method="dialog">
+      <p class="modal-title" id="confirm-title"></p>
+      <p class="modal-body" id="confirm-body"></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" value="cancel">Cancel</button>
+        <button class="btn btn-danger" value="ok" id="confirm-ok">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <script src="views://mainview/index.js"></script>
 </body>

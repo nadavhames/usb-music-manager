@@ -1,0 +1,40 @@
+/**
+ * Filesystem locations used by the app.
+ *
+ *  DATA_DIR    – small user data (settings, backup list, queue). Kept at the
+ *                original location so existing installs keep their history.
+ *  LOCAL_DIR   – machine-local, non-roaming storage for big/disposable things:
+ *    TOOLS_DIR   managed yt-dlp / ffmpeg / deno installs
+ *    WORK_DIR    yt-dlp's scratch space (fragments, intermediate .webm, etc.)
+ *    STAGING_DIR finished MP3s waiting to be copied to the USB stick
+ *    CACHE_DIR   yt-dlp's cache (signature/nsig solutions — speeds up runs)
+ *
+ * Everything heavy happens on the local disk. The USB stick only ever sees a
+ * single sequential write per song (see usbWriter.ts).
+ */
+
+import { join } from 'path';
+import { mkdirSync } from 'fs';
+
+export const IS_WIN = process.platform === 'win32';
+const APP = 'usb-music-manager';
+
+const HOME = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '.';
+
+export const DATA_DIR = IS_WIN
+  ? join(process.env['APPDATA'] ?? join(HOME, 'AppData', 'Roaming'), APP)
+  : join(process.env['XDG_DATA_HOME'] ?? join(HOME, '.local', 'share'), APP);
+
+export const LOCAL_DIR = IS_WIN
+  ? join(process.env['LOCALAPPDATA'] ?? join(HOME, 'AppData', 'Local'), APP)
+  : join(process.env['XDG_CACHE_HOME'] ?? join(HOME, '.cache'), APP);
+
+export const TOOLS_DIR   = join(LOCAL_DIR, 'tools');
+export const WORK_DIR    = join(LOCAL_DIR, 'work');
+export const STAGING_DIR = join(LOCAL_DIR, 'staging');
+export const CACHE_DIR   = join(LOCAL_DIR, 'ytdlp-cache');
+
+export function ensureDir(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}

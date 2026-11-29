@@ -1,0 +1,189 @@
+/**
+ * USB repair — best effort, keeps the user's songs whenever possible.
+ *
+ * Order of operations (each step only if needed):
+ *  1. File-system repair with the OS tool — Windows `chkdsk X: /f /x`
+ *     (Linux: `fsck -a` via pkexec). Needs admin, so Windows shows ONE
+ *     permission prompt. Lost data chains become FOUND.000\*.CHK files.
+ *  2. Remove leftovers (partial downloads, intermediates, stray thumbnails).
+ *  3. Recover song fragments from FOUND.000\*.CHK back into real .mp3 files.
+ *  4. Delete songs that are damaged beyond use — but only ones we can
+ *     re-download from History — and queue them for re-download.
+ *  Last resort (separate, explicit user action): format + restore everything
+ *  from History.
+ */
+
+import { rename, unlink, readdir, rmdir } from 'fs/promises';
+import { readFileSync } from 'fs';
+import { join, basename } from 'path';
+import type { RepairResult, UsbHealth } from '../shared/types';
+import { IS_WIN, LOCAL_DIR, ensureDir } from './paths';
+import { runProcess } from './proc';
+import type { DriveInternal } from './usb';
+import { uniqueTarget, resolveOnDrive } from './usbWriter';
+
+// --------------------------------------------------------------------------
+// Elevated commands (Windows)
+// --------------------------------------------------------------------------
+
+interface ElevatedResult { code: number; cancelled: boolean; log: string }
+
+const encode = (script: string) => Buffer.from(script, 'utf16le').toString('base64');
+const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+/**
+ * Run a PowerShell script as administrator (one UAC prompt), wait for it,
+ * and return its exit code and captured output. -EncodedCommand avoids every
+ * quoting problem with paths containing spaces or non-ASCII user names.
+ */
+async function runElevatedPs(inner: string, timeoutMs: number): Promise<ElevatedResult> {
+  const log = join(ensureDir(join(LOCAL_DIR, 'logs')), `elevated-${Date.now()}.log`);
+  const innerScript = `$ErrorActionPreference='Continue'; & { ${inner} } *>&1 | Out-File -Encoding utf8 -FilePath ${psQuote(log)}; exit $global:umm_exit`;
+  const outer =
+    `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -Wait ` +
+    `-ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encode(innerScript)}'; exit $p.ExitCode } ` +
+    `catch { Write-Output $_.Exception.Message; exit 1223 }`;
+  const res = await runProcess(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', outer], { timeoutMs, boost: false });
+  let text = '';
+  try { text = readFileSync(log, 'utf-8'); } catch { /* not written */ }
+  const cancelled = res.code === 1223 || /canceled by the user|cancelled by the user/i.test(res.stdout + res.stderrTail);
+  return { code: res.code, cancelled, log: text || res.stdout || res.stderrTail };
+}
+
+async function fileSystemRepair(drive: DriveInternal): Promise<{ ok: boolean; cancelled: boolean; detail: string }> {
+  if (IS_WIN) {
+    const letter = drive.path.slice(0, 2); // "E:"
+    // /f fix errors, /x dismount first. Answer "Y" to "convert lost chains
+    // to files?" so lost song data is saved as FOUND.000\*.CHK.
+    const r = await runElevatedPs(
+      `$a = 'Y','Y','Y' | & chkdsk.exe ${letter} /f /x; $a; $global:umm_exit = $LASTEXITCODE`,
+      45 * 60_000,
+    );
+    if (r.cancelled) return { ok: false, cancelled: true, detail: r.log };
+    // chkdsk: 0 = no errors, 1 = errors fixed, 2 = cleanup done, 3 = could not check/fix
+    const unsupported = /not available for RAW|cannot open volume|unable to determine the volume|RAW file system/i.test(r.log);
+    return { ok: r.code >= 0 && r.code <= 2 && !unsupported, cancelled: false, detail: r.log };
+  }
+  if (!drive.device) return { ok: false, cancelled: false, detail: 'Unknown device' };
+  await runProcess(['udisksctl', 'unmount', '-b', drive.device], { timeoutMs: 30_000 });
+  const r = await runProcess(['pkexec', 'fsck', '-a', drive.device], { timeoutMs: 45 * 60_000 });
+  await runProcess(['udisksctl', 'mount', '-b', drive.device], { timeoutMs: 30_000 });
+  if (r.code === 126 || r.code === 127) return { ok: false, cancelled: true, detail: r.stderrTail };
+  // fsck: 0 ok, 1 errors corrected
+  return { ok: r.code <= 1, cancelled: false, detail: r.stdout + r.stderrTail };
+}
+
+// --------------------------------------------------------------------------
+// Repair
+// --------------------------------------------------------------------------
+
+export interface RepairDeps {
+  setStep: (step: string) => void;
+  /** Re-detect the drive after the OS repair (letter/serial may change). */
+  redetect: () => Promise<DriveInternal | null>;
+  /** Re-run the health check on the (possibly repaired) drive. */
+  recheck: (drive: DriveInternal) => Promise<UsbHealth>;
+  requeue: (historyIds: string[]) => number;
+}
+
+export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: RepairDeps): Promise<RepairResult> {
+  const done: string[] = [];
+  let d: DriveInternal | null = drive;
+  let h = health;
+
+  // 1. File system
+  if (h.state === 'unreadable' || h.fsErrors) {
+    deps.setStep('Checking and fixing the USB’s file system (Windows will ask for permission)…');
+    const fs = await fileSystemRepair(d);
+    if (fs.cancelled) {
+      return { success: false, cancelled: true, summary: 'Repair needs your permission. Click Repair again and choose “Yes” when Windows asks.' };
+    }
+    d = await deps.redetect();
+    if (!d || !d.readable) {
+      return {
+        success: false, needsFormat: true,
+        summary: 'Windows couldn’t repair this USB’s file system. The songs on it can’t be read. ' +
+          'You can format it and put all your songs back from History.',
+      };
+    }
+    done.push(fs.ok ? 'fixed file-system errors' : 'ran the file-system check');
+    deps.setStep('Checking songs…');
+    h = await deps.recheck(d);
+  }
+
+  const root = d.path;
+
+  // 2. Leftovers
+  if (h.junk.length) {
+    deps.setStep('Removing leftover temporary files…');
+    let n = 0;
+    for (const rel of h.junk) { try { await unlink(join(root, rel)); n++; } catch { /* ignore */ } }
+    if (n) done.push(`removed ${n} leftover file${n === 1 ? '' : 's'}`);
+  }
+
+  // 3. Recover fragments chkdsk saved
+  if (h.recoverable.length) {
+    deps.setStep('Recovering song fragments…');
+    let n = 0;
+    for (const rel of h.recoverable) {
+      try {
+        const target = await uniqueTarget(root, `Recovered song ${String(n + 1).padStart(2, '0')}`);
+        await rename(join(root, rel), join(root, target));
+        n++;
+      } catch { /* ignore */ }
+    }
+    // Remove now-empty FOUND.xxx folders.
+    for (const dir of new Set(h.recoverable.map(r => r.split('/')[0]!))) {
+      try { if (!(await readdir(join(root, dir))).length) await rmdir(join(root, dir)); } catch { /* ignore */ }
+    }
+    if (n) done.push(`recovered ${n} song fragment${n === 1 ? '' : 's'} (named “Recovered song …”)`);
+  }
+
+  // 4. Replace damaged songs we can re-download
+  const replaceable = h.damaged.filter(x => x.historyId);
+  if (replaceable.length) {
+    deps.setStep('Replacing damaged songs…');
+    const ids: string[] = [];
+    for (const x of replaceable) {
+      const full = resolveOnDrive(root, x.relPath);
+      if (!full) continue;
+      try { await unlink(full); ids.push(x.historyId!); } catch { /* ignore */ }
+    }
+    const n = deps.requeue(ids);
+    if (ids.length) done.push(`re-downloading ${ids.length} damaged song${ids.length === 1 ? '' : 's'}`);
+    void n;
+  }
+
+  const notFixable = h.damaged.filter(x => !x.historyId);
+  let summary = done.length ? `Repaired: ${done.join(', ')}.` : 'Nothing needed fixing.';
+  if (notFixable.length) {
+    summary += ` ${notFixable.length} damaged song${notFixable.length === 1 ? ' isn’t' : 's aren’t'} in your History, so ` +
+      `${notFixable.length === 1 ? 'it was' : 'they were'} left as is: ${notFixable.slice(0, 3).map(x => basename(x.relPath)).join(', ')}${notFixable.length > 3 ? '…' : ''}.`;
+  }
+  return { success: true, summary, requeued: replaceable.length };
+}
+
+// --------------------------------------------------------------------------
+// Format (last resort, explicit confirmation in the UI)
+// --------------------------------------------------------------------------
+
+export async function formatUsb(drive: DriveInternal, label: string): Promise<{ ok: boolean; cancelled: boolean; detail: string }> {
+  const safeLabel = (label.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 11) || 'MUSIC').toUpperCase();
+  if (IS_WIN) {
+    const letter = drive.path[0]!;
+    // FAT32 for car-stereo compatibility; Windows can only make FAT32 up to 32 GB, use exFAT above that.
+    const r = await runElevatedPs(
+      `$size = (Get-Partition -DriveLetter ${letter}).Size; ` +
+      `$fs = if ($size -le 32GB) { 'FAT32' } else { 'exFAT' }; ` +
+      `Format-Volume -DriveLetter ${letter} -FileSystem $fs -NewFileSystemLabel ${psQuote(safeLabel)} -Force -Confirm:$false; ` +
+      `$global:umm_exit = if ($?) { 0 } else { 1 }`,
+      30 * 60_000,
+    );
+    return { ok: r.code === 0 && !r.cancelled, cancelled: r.cancelled, detail: r.log };
+  }
+  if (!drive.device) return { ok: false, cancelled: false, detail: 'Unknown device' };
+  await runProcess(['udisksctl', 'unmount', '-b', drive.device], { timeoutMs: 30_000 });
+  const r = await runProcess(['pkexec', 'mkfs.vfat', '-F', '32', '-n', safeLabel, drive.device], { timeoutMs: 30 * 60_000 });
+  await runProcess(['udisksctl', 'mount', '-b', drive.device], { timeoutMs: 30_000 });
+  return { ok: r.code === 0, cancelled: r.code === 126 || r.code === 127, detail: r.stderrTail };
+}

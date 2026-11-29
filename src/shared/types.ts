@@ -7,15 +7,22 @@ import type { RPCSchema } from 'electrobun/bun';
 export interface Song {
   id: string;
   filename: string;
-  path: string;
+  /** Path relative to the drive root, with forward slashes. */
+  relPath: string;
   size: number;
   title: string;
-  artist?: string;
-  album?: string;
-  duration?: number;
 }
 
-export type QueueStatus = 'pending' | 'downloading' | 'complete' | 'error' | 'cancelled';
+/**
+ * Lifecycle of a queue item. Downloading and converting happen entirely on
+ * the local disk; the USB is only touched during `copying`.
+ *
+ *   pending → downloading → converting → (waiting-usb) → copying → complete
+ *                         ↘ error / cancelled
+ */
+export type QueueStatus =
+  | 'pending' | 'downloading' | 'converting' | 'waiting-usb' | 'copying'
+  | 'complete' | 'error' | 'cancelled';
 
 export interface QueueItem {
   id: string;
@@ -24,15 +31,21 @@ export interface QueueItem {
   thumbnail?: string;
   status: QueueStatus;
   progress: number;
+  /** Friendly one-line error for the UI. */
   error?: string;
+  /** Raw tool output, shown on demand ("Details"). */
+  errorDetail?: string;
+  /** Final file name used on the USB (set once copied). */
+  usbFilename?: string;
+  addedAt: number;
 }
 
 export interface BackupSong {
   id: string;
   title: string;
-  artist?: string;
   youtubeUrl: string;
   filename: string;
+  thumbnail?: string;
   downloadedAt: string;
 }
 
@@ -45,67 +58,168 @@ export interface YoutubeSearchResult {
   channelName: string;
 }
 
+export interface DriveInfo {
+  /** Stable identity (volume serial / filesystem UUID) — survives drive-letter changes. */
+  id: string;
+  path: string;
+  label: string;
+  fsType: string;
+  totalBytes: number;
+  freeBytes: number;
+  /** False when the stick is attached but its file system can't be read. */
+  readable: boolean;
+  problem?: string;
+}
+
+export interface DamagedSong {
+  relPath: string;
+  title: string;
+  reason: string;
+  /** Set when the song is in History, so it can be re-downloaded. */
+  historyId?: string;
+}
+
+export interface UsbHealth {
+  checkedAt: number;
+  state: 'ok' | 'warn' | 'damaged' | 'unreadable';
+  /** Looks like a stick this app (or its previous version) wrote to. */
+  knownDrive: boolean;
+  fsErrors: boolean;
+  junk: string[];
+  damaged: DamagedSong[];
+  recoverable: string[];
+  summary: string;
+}
+
+export interface RepairResult {
+  success: boolean;
+  summary: string;
+  /** Windows' own repair couldn't fix it — formatting is the only option left. */
+  needsFormat?: boolean;
+  /** User declined the Windows permission prompt. */
+  cancelled?: boolean;
+  requeued?: number;
+}
+
 export interface UsbStatus {
   connected: boolean;
-  path?: string;
-  totalBytes?: number;
-  freeBytes?: number;
+  /** All removable drives currently attached. */
+  drives: DriveInfo[];
+  /** The drive the app is using. */
+  drive?: DriveInfo;
+  /**
+   * Omitted in push messages when unchanged since the last push (the song
+   * list can be thousands of entries; don't re-send it every poll).
+   */
   songs?: Song[];
+  /** Bumped whenever `songs` changes. */
+  songsVersion: number;
+  scanning?: boolean;
   avgSongSizeBytes?: number;
   estimatedSongsFit?: number;
   isFull?: boolean;
+  /** Set while a copy to the stick is in progress — do not unplug. */
+  busy?: boolean;
+  ejecting?: boolean;
+  health?: UsbHealth;
+  checkingHealth?: boolean;
+  repairing?: boolean;
+  /** Human-readable step while repairing. */
+  repairStep?: string;
+  /** Set briefly after a successful eject. */
+  ejectedLabel?: string;
 }
 
+export type ToolName = 'ytdlp' | 'ffmpeg' | 'node';
+
+export interface ToolState {
+  name: ToolName;
+  label: string;
+  status: 'missing' | 'installing' | 'ready' | 'error';
+  version?: string;
+  /** 0-100 while installing/updating */
+  progress?: number;
+  /** Background update in progress for an already-working tool. */
+  updating?: boolean;
+  error?: string;
+  checkedAt?: number;
+  source?: 'managed' | 'system';
+}
+
+export interface ToolsStatus {
+  tools: ToolState[];
+  /** Everything needed to download is present. */
+  ready: boolean;
+  /** Search works (only needs yt-dlp). */
+  canSearch: boolean;
+}
+
+export type Theme = 'dark' | 'light' | 'system';
+
 export interface AppSettings {
-  ytdlpVersion: string;
-  theme: 'dark' | 'light';
-  // Port of the local Bun file-server used for audio playback.
-  // Avoids transferring large base64 blobs through RPC.
+  theme: Theme;
   fileServerPort: number;
+  fileServerToken: string;
+  appVersion: string;
+  /** Data file that had to be recovered at startup, if any. */
+  recoveredFiles: string[];
 }
 
 // --------------------------------------------------------------------------
 // RPC contract
 // --------------------------------------------------------------------------
 
+type Empty = Record<string, never>;
+type Ok = { success: boolean; error?: string };
+
 export type AppRPC = {
   bun: RPCSchema<{
     requests: {
       // USB
-      getUsbStatus:           { params: Record<string, never>; response: UsbStatus };
-      deleteSong:             { params: { path: string }; response: { success: boolean; error?: string } };
+      getUsbStatus:         { params: Empty; response: UsbStatus };
+      refreshUsb:           { params: Empty; response: UsbStatus };
+      selectDrive:          { params: { id: string }; response: UsbStatus };
+      ejectUsb:             { params: Empty; response: Ok };
+      deleteSong:           { params: { relPath: string }; response: Ok };
+      checkUsbHealth:       { params: Empty; response: UsbStatus };
+      repairUsb:            { params: Empty; response: RepairResult };
+      formatUsb:            { params: Empty; response: RepairResult };
       // YouTube
-      searchYoutube:          { params: { query: string }; response: YoutubeSearchResult[] };
-      getYoutubePreviewUrl:   { params: { youtubeUrl: string }; response: { url: string; error?: string } };
+      searchYoutube:        { params: { query: string }; response: { results: YoutubeSearchResult[]; error?: string } };
+      getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { url: string; error?: string } };
       // Queue
-      addToQueue:             { params: { url: string; title: string; thumbnail?: string }; response: { id: string } };
-      cancelQueueItem:        { params: { id: string }; response: { success: boolean } };
-      removeQueueItem:        { params: { id: string }; response: { success: boolean } };
-      getQueue:               { params: Record<string, never>; response: QueueItem[] };
-      processQueue:           { params: Record<string, never>; response: { started: boolean } };
+      addToQueue:           { params: { items: { url: string; title: string; thumbnail?: string }[] }; response: { added: number; skipped: number } };
+      cancelQueueItem:      { params: { id: string }; response: Ok };
+      retryQueueItem:       { params: { id: string }; response: Ok };
+      removeQueueItem:      { params: { id: string }; response: Ok };
+      clearFinished:        { params: Empty; response: Ok };
+      getQueue:             { params: Empty; response: QueueItem[] };
       // Backup
-      getBackupList:          { params: Record<string, never>; response: BackupSong[] };
-      removeFromBackup:       { params: { id: string }; response: { success: boolean } };
-      redownloadFromBackup:   { params: { id: string }; response: { id: string } };
-      // Settings — now includes fileServerPort; ytdlpVersion served from cache
-      getSettings:            { params: Record<string, never>; response: AppSettings };
-      updateYtdlp:            { params: Record<string, never>; response: { success: boolean; version?: string; error?: string } };
-      setTheme:               { params: { theme: 'dark' | 'light' }; response: Record<string, never> };
+      getBackupList:        { params: Empty; response: BackupSong[] };
+      removeFromBackup:     { params: { id: string }; response: Ok };
+      restoreFromBackup:    { params: { ids: string[] }; response: { added: number; skipped: number } };
+      // Settings / tools
+      getSettings:          { params: Empty; response: AppSettings };
+      setTheme:             { params: { theme: Theme }; response: Empty };
+      getToolsStatus:       { params: Empty; response: ToolsStatus };
+      checkToolUpdates:     { params: Empty; response: ToolsStatus };
       // App update
-      applyUpdate:            { params: Record<string, never>; response: { success: boolean; error?: string } };
+      applyUpdate:          { params: Empty; response: Ok };
     };
     messages: {
       log: { msg: string };
     };
   }>;
   webview: RPCSchema<{
-    requests: Record<string, never>;
+    requests: Empty;
     messages: {
-      queueUpdated:     { items: QueueItem[] };
-      usbStatusChanged: { status: UsbStatus };
-      downloadProgress: { id: string; progress: number; status: QueueStatus; error?: string };
-      updateAvailable:  { version: string };
-      ytdlpVersionReady: { version: string };  // pushed once version is fetched at startup
+      queueUpdated:       { items: QueueItem[] };
+      queueProgress:      { id: string; progress: number; status: QueueStatus };
+      usbStatusChanged:   { status: UsbStatus };
+      toolsStatusChanged: { status: ToolsStatus };
+      backupChanged:      Empty;
+      updateAvailable:    { version: string };
+      notify:             { msg: string; level: 'info' | 'error' };
     };
   }>;
 };
