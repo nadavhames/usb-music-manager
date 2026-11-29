@@ -306,7 +306,7 @@ body {
   font-size: 12px;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all var(--transition);
+  transition: background-color var(--transition), color var(--transition), border-color var(--transition);
 }
 .history-chip:hover { background: var(--accent-dim); color: var(--accent); border-color: var(--accent); }
 
@@ -320,8 +320,11 @@ body {
 .progress-bar {
   height: 100%;
   background: var(--accent);
-  border-radius: 999px;
-  transition: width 0.3s ease;
+  /* Animated with transform (compositor-only, no layout/paint) — the width
+     never changes; JS sets --p (0–1). See web.dev "compositor-only properties". */
+  transform-origin: left center;
+  transform: scaleX(var(--p, 0));
+  transition: transform 0.3s ease;
 }
 
 /* Download spinner (CSS-only) */
@@ -379,7 +382,7 @@ body {
   color: var(--text-muted);
   cursor: pointer;
   font-size: 13px;
-  transition: all var(--transition);
+  transition: background-color var(--transition), color var(--transition), border-color var(--transition);
 }
 .toggle-btn:hover  { background: var(--surface-2); color: var(--text); }
 .toggle-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
@@ -392,7 +395,7 @@ body {
   cursor: pointer;
   font-size: 13px;
   font-weight: 500;
-  transition: all var(--transition);
+  transition: background-color var(--transition), color var(--transition), border-color var(--transition);
 }
 .btn-sm { padding: 4px 12px; font-size: 12px; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -425,7 +428,7 @@ body {
   align-items: center;
   justify-content: center;
   font-size: 14px;
-  transition: all var(--transition);
+  transition: background-color var(--transition), color var(--transition), border-color var(--transition);
   flex-shrink: 0;
 }
 .btn-icon:hover { background: var(--surface-3); color: var(--text); }
@@ -641,7 +644,7 @@ code {
 }
 
 /* Converting has no meaningful percentage — show an indeterminate stripe. */
-.progress-bar.indeterminate { width: 35% !important; animation: indet 1.2s ease-in-out infinite; }
+.progress-bar.indeterminate { width: 35%; transform: none; animation: indet 1.2s ease-in-out infinite; }
 @keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
 
 /* USB health / repair */
@@ -715,3 +718,8 @@ code {
 .q-code .code-chip { margin-top: 2px; }
 .setting-actions .link-btn { margin-right: 14px; }
 .setting-row .btn { white-space: nowrap; }
+
+/* Lists that aren't virtualised (search results, downloads): let the browser
+   skip rendering rows that are off screen (web.dev "content-visibility"). */
+#search-results > .row, #queue-list > .row { content-visibility: auto; contain-intrinsic-size: auto 53px; }
+.row-thumb { aspect-ratio: 16 / 9; }

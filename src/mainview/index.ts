@@ -186,6 +186,17 @@ function toast(msg: string, type: 'info' | 'error' = 'info'): void {
 function errMsg(e: unknown): string { return e instanceof Error ? e.message : String(e); }
 
 /**
+ * Thumbnails are shown at 64×36: ask YouTube for its 120×90 image instead of
+ * 320×180 (~¼ of the pixels to download and decode), with a fixed size so
+ * nothing reflows when it arrives.
+ */
+function thumbImg(url: string | undefined): string {
+  if (!url) return '<div class="row-thumb"></div>';
+  const small = url.replace(/\/(mq|hq|sd|maxres)default\.jpg$/, '/default.jpg');
+  return `<img class="row-thumb" src="${esc(small)}" width="64" height="36" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">`;
+}
+
+/**
  * A problem code someone can read out over the phone ("D22-7KQ4").
  * Clicking it copies the full problem report for that code.
  */
@@ -877,7 +888,7 @@ function renderSearch(): void {
   renderSearchSummary();
   list.innerHTML = state.results.map((r, i) => `
     <div class="row" data-idx="${i}">
-      ${r.thumbnail ? `<img class="row-thumb" src="${esc(r.thumbnail)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">` : '<div class="row-thumb"></div>'}
+      ${thumbImg(r.thumbnail)}
       <div class="row-body">
         <div class="row-title" title="${esc(r.title)}">${esc(r.title)}</div>
         <div class="row-meta">${esc([r.channelName, r.duration].filter(Boolean).join(' · '))}</div>
@@ -992,7 +1003,7 @@ function showsBar(s: QueueStatus): boolean { return s === 'downloading' || s ===
 
 function queueRow(i: QueueItem): string {
   const bar = showsBar(i.status)
-    ? `<div class="progress-bar-wrap"><div class="progress-bar${i.status === 'converting' ? ' indeterminate' : ''}" style="width:${i.progress}%"></div></div>` : '';
+    ? `<div class="progress-bar-wrap"><div class="progress-bar${i.status === 'converting' ? ' indeterminate' : ''}" style="--p:${i.progress / 100}"></div></div>` : '';
   const actions: string[] = [];
   if (ACTIVE.includes(i.status)) actions.push(`<button class="btn-icon" data-action="cancel" title="Cancel" aria-label="Cancel">✕</button>`);
   if (i.status === 'error' || i.status === 'cancelled') {
@@ -1002,7 +1013,7 @@ function queueRow(i: QueueItem): string {
   if (i.status === 'error' && i.hasDetail) actions.unshift(`<button class="link-btn" data-action="details">${state.expanded.has(i.id) ? 'hide details' : 'details'}</button>`);
   const cls = i.status === 'waiting-usb' && i.error ? 'error' : i.status;
   return `<div class="row" data-qid="${esc(i.id)}">
-    ${i.thumbnail ? `<img class="row-thumb" src="${esc(i.thumbnail)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">` : '<div class="row-thumb"></div>'}
+    ${thumbImg(i.thumbnail)}
     <div class="row-body">
       <div class="row-title" title="${esc(i.title)}">${esc(i.title)}</div>
       <div class="q-status ${cls}">${i.status === 'downloading' || i.status === 'copying' || i.status === 'converting' ? '<span class="spinner"></span>' : ''}<span class="q-text">${esc(statusText(i))}</span></div>
@@ -1016,11 +1027,12 @@ function queueRow(i: QueueItem): string {
 
 /** Cheap in-place update for progress ticks (no list re-render). */
 function patchQueueRow(i: QueueItem): void {
-  if (state.view !== 'queue') return;
+  // Minimised / hidden: nobody sees it — the list is rendered once on return.
+  if (state.view !== 'queue' || document.visibilityState === 'hidden') return;
   const row = document.querySelector<HTMLElement>(`#queue-list .row[data-qid="${CSS.escape(i.id)}"]`);
   if (!row) return;
   const bar = row.querySelector<HTMLElement>('.progress-bar');
-  if (bar) { bar.style.width = `${i.progress}%`; bar.classList.toggle('indeterminate', i.status === 'converting'); }
+  if (bar) { bar.style.setProperty('--p', String(i.progress / 100)); bar.classList.toggle('indeterminate', i.status === 'converting'); }
   const txt = row.querySelector('.q-text');
   if (txt) txt.textContent = statusText(i);
 }
@@ -1138,7 +1150,7 @@ let historyOnUsb = new Set<string>();
 function historyRow(b: BackupSong): string {
   const there = isReady(state.usb) && isOnUsb(b, historyOnUsb);
   return `<div class="row" data-bid="${esc(b.id)}">
-      ${b.thumbnail ? `<img class="row-thumb" src="${esc(b.thumbnail)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">` : '<div class="row-thumb"></div>'}
+      ${thumbImg(b.thumbnail)}
       <div class="row-body">
         <div class="row-title" title="${esc(b.title)}">${esc(b.title)}</div>
         <div class="row-meta">Added ${new Date(b.downloadedAt).toLocaleDateString()}</div>
@@ -1172,7 +1184,7 @@ function renderToolsUi(): void {
     const overall = Math.round(t.tools.reduce((sum, x) =>
       sum + (weight[x.name] ?? 0) * (x.status === 'ready' || x.status === 'updating' ? 100 : x.status === 'installing' ? (x.progress ?? 0) : 0), 0));
     el('setup-text').textContent = `Getting ready for first use… ${overall}% (only happens once)`;
-    el('setup-bar').style.width = `${overall}%`;
+    el('setup-bar').style.setProperty('--p', String(overall / 100));
     el('setup-progress').hidden = false;
     el('setup-retry-btn').hidden = true;
     if (spinner) spinner.hidden = false;
@@ -1249,6 +1261,11 @@ function bindEvents(): void {
   document.addEventListener('click', e => {
     const t = (e.target as HTMLElement).closest<HTMLElement>('[data-action="goto-search"]');
     if (t) showView('search');
+  });
+
+  // Back from minimised: one fresh render of whatever is on screen.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') { RENDER[state.view](); renderUsbPanel(); updateBadges(); }
   });
 
   // Keyboard: Ctrl+F or "/" → search.
