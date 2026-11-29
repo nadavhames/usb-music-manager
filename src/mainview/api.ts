@@ -22,7 +22,7 @@ export function connect(messages: MessageHandlers): void {
 }
 
 function req(): NonNullable<NonNullable<typeof view>['rpc']>['request'] {
-  if (!view?.rpc) throw new Error('The app is still starting — try again in a moment.');
+  if (!view?.rpc) throw new Error('The app is still starting. Try again in a moment.');
   return view.rpc.request;
 }
 

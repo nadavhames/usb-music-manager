@@ -164,7 +164,8 @@ export function createAppRpc(ctx: RpcContext) {
           support: supportOptions,
         }),
         setTheme: ({ theme }) => { settings.update(s => { s.theme = theme; }); return {}; },
-        // Applies to songs converted from now on (already-converted ones stay as they are).
+        // Applies to downloads that start from now on: a song is converted with the
+        // options in effect when its download started (already-downloaded ones stay as they are).
         setSound: patch => {
           const clean = Object.fromEntries(Object.entries(patch).filter(([k, v]) => (k === 'evenVolume' || k === 'skipNonMusic') && typeof v === 'boolean'));
           settings.update(s => { s.sound = { ...s.sound, ...clean }; });

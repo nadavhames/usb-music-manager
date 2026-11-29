@@ -79,7 +79,7 @@ function usbText(): { name: string; sub: string } {
     case 'ejecting': return { name: 'Removing your USB…', sub: u.maintenanceStep ?? 'Please wait' };
     case 'repairing': return { name: 'Repairing your USB…', sub: 'Don’t unplug it' };
     case 'formatting': return { name: 'Formatting your USB…', sub: 'Don’t unplug it' };
-    case 'unreadable': return { name: d?.label || 'USB', sub: 'Needs repair' };
+    case 'unreadable': return { name: d?.label || 'USB', sub: d?.foreign ? 'Unknown format' : 'Needs repair' };
     case 'ready':
       if (d) {
         return { name: driveName(d), sub: d.readOnly ? 'Locked (write-protected)'

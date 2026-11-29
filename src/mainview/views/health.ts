@@ -67,10 +67,20 @@ export function renderHealth(): void {
     return;
   }
 
+  // A Mac / Linux / BitLocker USB isn't broken: no Repair, only "format it for music" if that's what they want.
+  if (u.drive?.foreign) {
+    showNotice(box, 'info', {
+      title: 'Windows doesn’t know this USB’s format',
+      text: `${esc(u.drive.problem ?? '')} To use it for music, copy anything you need off it first, then format it here.`,
+      actions: '<button class="btn btn-secondary" data-action="format">Format for music…</button>',
+    });
+    return;
+  }
+
   const title = unreadable ? 'Windows can’t read this USB' : h?.state === 'damaged' ? 'This USB has problems' : 'This USB needs a tidy-up';
   const text = unreadable
     ? `${esc(u.drive?.problem ?? h?.summary ?? '')} If this is your music USB, Repair tries to fix it and keep your songs.`
-    : `${esc(h?.summary ?? '')} Repair fixes this and keeps your good songs${h?.damaged.some(d => d.historyId) ? '. Damaged ones are downloaded again automatically' : ''}.`;
+    : `${esc(h?.summary ?? '')} Repair fixes this and keeps your good songs.${h?.damaged.some(d => d.historyId) ? ' It also downloads damaged songs from your History again.' : ''}`;
   // Links first, then the secondary, the primary last. Formatting is offered
   // (never started by itself) only after Repair said it's the last option.
   const actions = (h && !unreadable ? `<button class="link-btn" data-action="details" aria-expanded="${expanded}">${expanded ? 'Hide details' : 'Details'}</button>` : '')
@@ -79,7 +89,7 @@ export function renderHealth(): void {
 
   const details: string[] = [];
   if (h && expanded) {
-    for (const d of h.damaged.slice(0, 50)) details.push(`<li><b>${esc(d.title)}</b>: ${esc(d.reason)}${d.historyId ? ' (downloaded again automatically)' : ''}</li>`);
+    for (const d of h.damaged.slice(0, 50)) details.push(`<li><b>${esc(d.title)}</b>: ${esc(d.reason)}${d.historyId ? ' (Repair downloads it again)' : ''}</li>`);
     if (h.junk.length) details.push(`<li>${plural(h.junk.length, 'leftover temporary file')}, for example ${esc(h.junk.slice(0, 3).join(', '))}</li>`);
     if (h.recoverable.length) details.push(`<li>${plural(h.recoverable.length, 'song fragment')} saved by an earlier Windows disk check can be recovered</li>`);
     if (h.fsErrors) details.push('<li>The USB’s file system has errors (usually from unplugging it while it was being written)</li>');
@@ -97,8 +107,8 @@ async function askRepair(): Promise<void> {
   const ok = await confirmDialog({
     title: 'Repair this USB?',
     body: needsAdmin
-      ? 'The app runs Windows’ own disk repair (chkdsk) on this USB, then cleans up leftovers and replaces damaged songs. Windows asks for permission: choose “Yes”, and keep the USB plugged in. Fixing the file system can lose parts of files that are already damaged. Anything Windows saves comes back as “Recovered song …”, and damaged songs from your History are downloaded again.'
-      : 'The app removes leftover temporary files, recovers song fragments and downloads damaged songs again. Your good songs aren’t touched.',
+      ? 'The app runs Windows’ own disk repair on this USB, then cleans up leftovers and replaces damaged songs. Windows asks for permission: choose “Yes”, and keep the USB plugged in. Fixing the file system can lose parts of files that are already damaged. Anything Windows saves comes back as “Recovered song …”, and damaged songs from your History are downloaded again.'
+      : 'The app removes leftover temporary files, recovers song fragments and downloads damaged songs from your History again. Your good songs aren’t touched.',
     ok: 'Repair',
     tone: 'primary',
   });
@@ -114,12 +124,16 @@ async function askFormat(): Promise<void> {
   if (!d) return;
   const n = state.backup.length;
   const name = `${d.label || 'USB'} (${d.path.replace(/\\$/, '')}${d.totalBytes ? `, ${formatBytes(d.totalBytes)}` : ''})`;
-  const ok = await confirmDialog({
+  const restore = `Afterwards the app puts ${n ? `all ${plural(n, 'song')}` : 'the songs'} from your History back on it automatically.`;
+  const ok = await confirmDialog(d.foreign ? {
+    title: `Erase ${name}?`,
+    body: `Formatting erases everything on ${name}, including anything saved on it on a Mac or Linux computer. ${restore}`,
+    ok: 'Erase and restore',
+  } : {
     title: `Erase ${name}?`,
     body: `Formatting erases everything on ${name}, including any files that aren’t in your History. `
-      + 'Only do this if it’s your music USB and Repair couldn’t fix it. '
-      + `Afterwards the app puts ${n ? `all ${plural(n, 'song')}` : 'the songs'} from your History back on it automatically. `
-      + 'If this drive came from a Mac or Linux computer, or is encrypted, cancel: it isn’t broken.',
+      + `Only do this if it’s your music USB and Repair couldn’t fix it. ${restore} `
+      + 'If this USB came from a Mac or Linux computer, or is encrypted, cancel: it isn’t broken.',
     ok: 'Erase and restore',
   });
   if (!ok) return;
@@ -168,7 +182,10 @@ function notifyProblems(): void {
   const h = u.health;
   if (!h || (h.state !== 'damaged' && h.state !== 'unreadable') || !u.drive || inMaintenance(u)) return;
   const key = `${u.drive.id}|${h.checkedAt}`;
-  if (key !== notifiedKey && state.view !== 'library') toast('Problems found on your USB. Open “My songs” to repair it.', 'error');
+  if (key !== notifiedKey && state.view !== 'library') {
+    toast(u.drive.foreign ? 'Windows doesn’t know this USB’s format. Open “My songs” to see what you can do.'
+      : 'Problems found on your USB. Open “My songs” to repair it.', u.drive.foreign ? 'info' : 'error');
+  }
   notifiedKey = key;
 }
 

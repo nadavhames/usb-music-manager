@@ -181,7 +181,7 @@ export class UsbController {
     const avg = this.songs.length ? this.songs.reduce((s, x) => s + x.size, 0) / this.songs.length : 8 * 1024 * 1024;
     const strip = (x: DriveInternal): DriveInfo => ({
       id: x.id, path: x.path, label: x.label, fsType: x.fsType, totalBytes: x.totalBytes,
-      freeBytes: x.freeBytes, readable: x.readable, readOnly: x.readOnly, problem: x.problem,
+      freeBytes: x.freeBytes, readable: x.readable, readOnly: x.readOnly, problem: x.problem, foreign: x.foreign,
     });
     const ready = this.phase === 'ready' && d !== null;
     return {

@@ -436,7 +436,7 @@ const vanished: Partial<Record<ToolName, number>> = {};
  * Make sure `name` is installed and — when its check interval has passed or
  * `force` is set — up to date. Never throws. Concurrent calls share one run.
  */
-export function ensureTool(name: ToolName, opts: { force?: boolean; onlyIfMissing?: boolean; timeoutMs?: number } = {}): Promise<EnsureResult> {
+export function ensureTool(name: ToolName, opts: EnsureOptions = {}): Promise<EnsureResult> {
   const running = inflight.get(name);
   if (running) return running;
   const p = doEnsure(name, opts).finally(() => inflight.delete(name));
@@ -444,10 +444,31 @@ export function ensureTool(name: ToolName, opts: { force?: boolean; onlyIfMissin
   return p;
 }
 
-async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?: boolean; timeoutMs?: number }): Promise<EnsureResult> {
+export interface EnsureOptions {
+  /** Check for a newer version now, even if it was checked recently. */
+  force?: boolean;
+  onlyIfMissing?: boolean;
+  /**
+   * Make sure the installed copy still starts (a quick local `--version`).
+   * One that doesn't (damaged or half-deleted files, an old or broken
+   * install record) is reinstalled like a missing one. Used at every launch.
+   */
+  verify?: boolean;
+  timeoutMs?: number;
+}
+
+async function doEnsure(name: ToolName, opts: EnsureOptions): Promise<EnsureResult> {
   const spec = SPECS[name];
   const rec = manifest.get().tools[name];
-  const haveManaged = !!rec && existsSync(rec.exe);
+  const recorded = !!rec && existsSync(rec.exe);
+  // Recorded but no longer starting: treat as missing (and reinstall into a fresh folder).
+  const verifiedBroken = recorded && opts.verify === true && !(await selfTest(SPECS[name], rec!.exe));
+  if (verifiedBroken) {
+    console.warn(`[tools] ${name} is installed but doesn't start — reinstalling`);
+    // Forget the broken copy so nothing runs it meanwhile (a system copy, if any, is used instead).
+    manifest.update(m => { delete m.tools[name]; }, { immediate: true });
+  }
+  const haveManaged = recorded && !verifiedBroken;
   const haveSystem = !!systemPaths[name];
   const working = haveManaged || haveSystem;
   const timeoutMs = opts.timeoutMs ?? 20_000;
@@ -480,8 +501,9 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
 
     // Same version as installed. A forced check (repair, "Check now") also
     // makes sure it still starts, and reinstalls it if not.
-    const broken = haveManaged && rec!.sha256 === asset.sha256 && opts.force && !(await selfTest(spec, rec!.exe));
-    if (broken) console.warn(`[tools] ${name} no longer starts — reinstalling the same version`);
+    const broken = verifiedBroken
+      || (haveManaged && rec!.sha256 === asset.sha256 && opts.force === true && !opts.verify && !(await selfTest(spec, rec!.exe)));
+    if (broken && !verifiedBroken) console.warn(`[tools] ${name} no longer starts — reinstalling the same version`);
     if (haveManaged && rec!.sha256 === asset.sha256 && !broken) {
       const now = Date.now();
       manifest.update(m => { m.tools[name]!.checkedAt = now; });
@@ -489,7 +511,7 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
       return 'up-to-date';
     }
 
-    const fresh = await install(spec, asset, pct => { if (!working) setProgress(name, pct); }, broken === true);
+    const fresh = await install(spec, asset, pct => { if (!working) setProgress(name, pct); }, broken);
     manifest.update(m => { m.tools[name] = fresh; }, { immediate: true });
     setStatus(name, 'ready', { version: fresh.version, checkedAt: fresh.checkedAt, source: 'managed' });
     console.log(`[tools] ${name} ${fresh.version} installed → ${fresh.dir}`);
@@ -548,17 +570,19 @@ const retry = new Backoff(60_000, HOUR);
 
 /**
  * One maintenance pass: install anything missing, update what's due.
- * `checkYtdlpNow` forces the yt-dlp check (used at every launch).
+ * `startup` (every launch) forces the yt-dlp check and makes sure every
+ * installed tool still starts.
  * Never throws; reschedules itself. Passes may overlap (a timer plus a
  * "Check now"); ensureTool shares the work and only one timer survives.
  */
-export async function runToolMaintenance(opts: { force?: boolean; checkYtdlpNow?: boolean } = {}): Promise<void> {
+export async function runToolMaintenance(opts: { force?: boolean; startup?: boolean } = {}): Promise<void> {
   if (stopped) return;
   if (timer) { clearTimeout(timer); timer = null; }
   // Sequential, most important first — keeps a slow connection focused.
-  await ensureTool('ytdlp', { force: opts.force || opts.checkYtdlpNow });
-  await ensureTool('ffmpeg', { force: opts.force });
-  await ensureTool('node', { force: opts.force });
+  // At startup every installed tool is also checked to still start.
+  await ensureTool('ytdlp', { force: opts.force || opts.startup, verify: opts.startup });
+  await ensureTool('ffmpeg', { force: opts.force, verify: opts.startup });
+  await ensureTool('node', { force: opts.force, verify: opts.startup });
 
   if (stopped) return;
   const anyError = TOOL_NAMES.some(n => state[n].status === 'error');

@@ -29,7 +29,7 @@ export async function addSongs(songs: NewSong[], button?: HTMLButtonElement): Pr
     const already = r.skipped ? ` (${r.skipped} already added)` : '';
     if (r.added === 1 && fresh.length === 1) toast(`Added “${fresh[0]!.title}”`);
     else if (r.added) toast(`Added ${plural(r.added, 'song')}${already}`);
-    else toast('Already in Downloads');
+    else toast('Already in “Downloads”');
   }
   if (button) await new Promise(done => setTimeout(done, HOLD_MS));
 }

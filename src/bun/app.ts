@@ -139,7 +139,7 @@ void fastDetection().then(fast => {
 
 // Tools: check yt-dlp on EVERY launch (diligence), shortly after the window
 // is up so startup is never slowed; installs anything missing.
-timers.push(setTimeout(() => void runToolMaintenance({ checkYtdlpNow: true }), 1_500));
+timers.push(setTimeout(() => void runToolMaintenance({ startup: true }), 1_500));
 
 // App self-update: check after startup and every 6 hours.
 async function backgroundUpdateCheck(): Promise<void> {

@@ -78,18 +78,24 @@ error details.
 - Every view has the same 64px header: `h1` on the left, and on the right the
   one thing the view is about. That's the search box (Find music), and on
   My songs the space meter plus "Add N missing songs to USB" (shown only
-  while History songs are missing from the USB and not already in Downloads,
-  or to say "Plug in your USB to add them"). No subtitles.
+  while History songs are missing from the USB and not already in Downloads;
+  without a readable USB it's disabled and says "Plug in your USB to add
+  them", or "Repair your USB to add them" for one Windows can't read). No
+  subtitles.
 - **Free space is shown in one place:** the space card on My songs. The
   sidebar's USB panel shows only the USB's name and status ("Ready", "Full",
   "Locked (write-protected)", "Needs repair"). Notices that are about space
   (USB full, on My songs and on Downloads) offer "Free up space…".
-- The toolbar is the same on My songs and Downloads: muted count text on the
-  left ("9 songs · 41.2 MB"), then the filter box, batch buttons and the
-  "More options" menu on the right. On My songs, while a USB is readable and
-  there is History, the segmented filter "All · On USB · Not on USB" (with
-  counts, which follow the filter box) takes the count text's place. It's
-  hidden when the list is empty.
+- My songs and Downloads share the toolbar's shape: muted count text on the
+  left ("9 songs · 41.2 MB", "1 copying to USB · 2 downloading"), actions on
+  the right. On My songs those are the filter box (from 9 songs on) and the
+  "More options" menu; on Downloads, the batch buttons ("Clear finished",
+  "Cancel all waiting…", "Retry all failed"). On My songs, while a USB is
+  readable and there is History, the segmented filter "All · On USB · Not on
+  USB" (with counts, which follow the filter box) takes the count text's
+  place, and while selecting songs to delete a select bar takes the
+  toolbar's place ("Select all", "Cancel", "Delete selected…"). The toolbar
+  is hidden when the list is empty.
 - Notices sit between the header and the toolbar, in the gutter.
 
 ## First run: the setup screen
@@ -140,7 +146,7 @@ they're ready:
 | Danger | `.btn.btn-danger` | The confirming step of a destructive action ("Delete", "Delete selected…"). It takes the primary's place |
 | Icon | `.btn-icon` (+ `.danger`) | Repeated per-row actions: play/pause, delete, cancel, remove, close, "More options". Always has an `aria-label` and a `title` |
 | Thumbnail | `.thumb-btn` | Find music: the cover is its preview button. A round play button is always visible on it (the cover darkens and the button grows on hover/focus); the previewing row shows stop. `aria-label` "Preview <title>" / "Stop preview", `aria-pressed` |
-| Link | `.link-btn` | Inline text actions: "Details", "Clear", the report links in Settings |
+| Link | `.link-btn` | Inline text actions: "Details", "Clear", the other ways in the report dialog, "Report a problem…" on the setup screen |
 
 - All buttons are 32px high with 13px/500 text. There are no small or large
   variants.
@@ -235,7 +241,8 @@ full width at the top (`.notice.banner`).
   skipping what's missing; the file name appears only when it adds something
   (it isn't just the title or "artist - title", compared loosely) and
   truncates first. A History song that isn't on the USB reads "Not on your
-  USB · Added <date>". The row's tooltip lists every detail. A row without
+  USB · Added <date>" (just "Added <date>" while no USB is readable). The
+  row's tooltip lists every detail. A row without
   tags looks as it always did.
 - **Status slot (My songs):** "On your USB" (ok pill), "Added" (info pill,
   already in Downloads) or the "Add to USB" button, in the same fixed slot.
