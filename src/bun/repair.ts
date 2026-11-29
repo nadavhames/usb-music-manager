@@ -15,10 +15,10 @@
  */
 
 import { rename, unlink, readdir, rmdir } from 'fs/promises';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join, basename } from 'path';
 import type { RepairResult, UsbHealth } from '../shared/types';
-import { IS_WIN, LOG_DIR, ensureDir } from './paths';
+import { IS_WIN, LOCAL_DIR, LOG_DIR, ensureDir } from './paths';
 import { runPowerShell, runProcess } from './proc';
 import { AppError } from './errors';
 import type { DriveInternal } from './usb';
@@ -41,12 +41,36 @@ const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
  * and return its exit code and captured output. -EncodedCommand avoids every
  * quoting problem with paths containing spaces or non-ASCII user names.
  */
+/**
+ * The elevated repair/format writes its process id here and removes it when
+ * it ends. It runs outside the app's control (Windows starts it via the
+ * permission prompt) and outlives the app if the app is closed: it is never
+ * stopped halfway, because an interrupted chkdsk or format is what leaves a
+ * USB unusable. This lets the next run see that it's still going.
+ */
+const ELEVATED_MARKER = join(LOCAL_DIR, 'elevated-running.pid');
+
+/** Is a repair or format started earlier (possibly by an earlier run of the app) still running? */
+export async function elevatedOperationRunning(): Promise<boolean> {
+  if (!IS_WIN || !existsSync(ELEVATED_MARKER)) return false;
+  const pid = parseInt(readFileSync(ELEVATED_MARKER, 'utf-8').replace(/^\uFEFF/, '').trim(), 10);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    // tasklist sees the user's elevated processes too; a stale marker (crash, reboot) names a dead or other process.
+    const r = await runProcess(['tasklist', '/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { timeoutMs: 10_000, boost: false });
+    return /"powershell\.exe"/i.test(r.stdout);
+  } catch { return false; }
+}
+
 async function runElevatedPs(inner: string, timeoutMs: number): Promise<ElevatedResult> {
   const log = join(ensureDir(LOG_DIR), `elevated-${Date.now()}.log`);
+  ensureDir(LOCAL_DIR);
   // umm_exit defaults to FAILURE: a script that dies early must never read as success.
   const innerScript = `$global:umm_exit = 1; $ErrorActionPreference='Stop'; ` +
+    `Set-Content -LiteralPath ${psQuote(ELEVATED_MARKER)} -Value $PID -ErrorAction SilentlyContinue; ` +
     `& { try { ${inner} } catch { Write-Output ('ERROR: ' + $_.Exception.Message); $global:umm_exit = 1 } } *>&1 | ` +
-    `Out-File -Encoding utf8 -FilePath ${psQuote(log)}; exit $global:umm_exit`;
+    `Out-File -Encoding utf8 -FilePath ${psQuote(log)}; ` +
+    `Remove-Item -LiteralPath ${psQuote(ELEVATED_MARKER)} -ErrorAction SilentlyContinue; exit $global:umm_exit`;
   const outer =
     `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -Wait ` +
     `-ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encode(innerScript)}'; exit $p.ExitCode } ` +

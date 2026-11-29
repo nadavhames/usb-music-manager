@@ -35,7 +35,7 @@ import { JsonStore, isObj, num, str } from './store';
 import { LOCAL_DIR } from './paths';
 import { basename, extname, join } from 'path';
 import { stat } from 'fs/promises';
-import { repairUsb, formatUsb } from './repair';
+import { repairUsb, formatUsb, elevatedOperationRunning } from './repair';
 import { settings, backup, applyHistoryFixes, rememberDrive } from './data';
 
 const TRANSITIONS: Record<UsbPhase, UsbPhase[]> = {
@@ -78,6 +78,16 @@ function saveVerdicts(driveId: string, v: FileVerdicts): void {
     const ids = Object.keys(all);
     for (const id of ids.slice(0, Math.max(0, ids.length - 5))) delete all[id];
   });
+}
+
+/**
+ * A repair or format from earlier (e.g. the app was closed during it) is
+ * still running: starting another on the same USB would fail or get in its way.
+ */
+async function assertNoElevatedOperation(): Promise<void> {
+  if (await elevatedOperationRunning()) {
+    throw new AppError('usb-busy', 'Windows is still repairing or formatting a USB from earlier. Leave it plugged in and try again in a few minutes.');
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -565,6 +575,7 @@ export class UsbController {
 
   /** Throws an AppError if it can't start or the stick goes away; other failures come back as the result. */
   async repair(expectedDriveId?: string): Promise<RepairResult> {
+    await assertNoElevatedOperation();
     return await this.maintenance('repairing', 'Checking the USB…', expectedDriveId, async drive => {
       // Fresh look while holding the lock — never act on a stale report.
       const fresh = async (d: DriveInternal): Promise<UsbHealth> => {
@@ -594,6 +605,7 @@ export class UsbController {
 
   /** Throws like `repair`. */
   async format(expectedDriveId?: string): Promise<RepairResult> {
+    await assertNoElevatedOperation();
     return await this.maintenance('formatting', 'Formatting the USB (Windows asks for permission)…', expectedDriveId, async drive => {
       const r = await formatUsb(drive, drive.readable ? drive.label : 'MUSIC');
       if (r.cancelled) return { success: false, cancelled: true, summary: 'Formatting needs your permission. Try again and choose “Yes” when Windows asks.' };

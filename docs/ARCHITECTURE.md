@@ -122,6 +122,16 @@ a FIFO lock:
   a song is being written to the stick, or during a repair or format, waits
   for that step to finish. A banner explains why and offers "Close now…"
   (it asks first).
+- **A repair or format is never stopped halfway.** It runs elevated (via
+  the Windows permission prompt), so Windows starts it outside the app's job
+  object and a normal process couldn't stop it anyway; more importantly, an
+  interrupted chkdsk or format is exactly what leaves a USB unusable. "Close
+  now…" therefore says that Windows finishes it by itself and to leave the
+  USB plugged in. The elevated script writes its process id to
+  `elevated-running.pid` and removes it when done; while that process is
+  alive, a new Repair or Format is refused ("Windows is still repairing or
+  formatting a USB from earlier…"). A stale marker (crash, reboot) names a
+  dead process and is ignored.
   Downloads simply stop and resume on the next launch. App updates also wait
   for an in-flight copy.
 - **Offline.** Songs wait as "Waiting for internet…" rather than failing. The
