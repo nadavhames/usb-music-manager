@@ -1,10 +1,17 @@
-import { el, esc, setClass, setText } from './dom';
+import { el, esc, setAttr, setClass, setHidden, setHtml, setText } from './dom';
 import { errMsg } from './format';
+import { icon, type IconName } from './icons';
 
 // ============================================================
-// Shared building blocks: toasts, problem codes, the confirm dialog,
-// busy buttons, empty states, thumbnails and filter boxes.
+// Shared building blocks: toasts, notices, problem codes, the confirm
+// dialog, busy buttons, empty states, pills, thumbnails and filter boxes.
+// Every screen builds these from here, so they look and read the same
+// everywhere (see docs/DESIGN.md).
 // ============================================================
+
+/** The four meanings a notice, pill or empty state can carry. */
+export type Tone = 'info' | 'ok' | 'warn' | 'bad';
+const TONE_ICON: Record<Tone, string> = { info: icon.info, ok: icon.check, warn: icon.alert, bad: icon.alert };
 
 // ── Toasts ──
 
@@ -20,7 +27,7 @@ export function toast(msg: string, type: 'info' | 'error' = 'info'): void {
     t = document.createElement('div');
     setClass(t, type === 'error' ? 'toast error' : 'toast');
     if (type === 'error') t.setAttribute('role', 'alert');
-    setText(t, msg);
+    setHtml(t, `${type === 'error' ? icon.alert : ''}<span>${esc(msg)}</span>`);
     host.appendChild(t);
     while (host.children.length > MAX_TOASTS) host.firstElementChild!.remove();
     const shown = t;
@@ -56,17 +63,65 @@ export function codeChip(code?: string): string {
     : '';
 }
 
-// ── Actions started from a click ──
+// ── Notices (inside a view) — the banners use the same anatomy in index.html ──
+
+export interface NoticeParts {
+  /** HTML (escape anything that came from outside). */
+  title?: string;
+  text?: string;
+  /** Buttons on the right: links first, then secondary, the primary last. */
+  actions?: string;
+  /** Below the text: a details list or a small note. */
+  extra?: string;
+  /** Something is running: a spinner instead of the tone's icon. */
+  busy?: boolean;
+}
+
+/** The inside of a notice: icon · title + text · actions on the right. */
+export function noticeHtml(tone: Tone, { title, text, actions, extra, busy }: NoticeParts): string {
+  return `<span class="notice-icon">${busy ? '<span class="spinner"></span>' : TONE_ICON[tone]}</span>`
+    + `<div class="notice-body">${title ? `<p class="notice-title">${title}</p>` : ''}${text ? `<p class="notice-text">${text}</p>` : ''}${extra ?? ''}</div>`
+    + (actions ? `<div class="notice-actions">${actions}</div>` : '');
+}
+
+/** Show `box` as a notice (written only if something changed). */
+export function showNotice(box: HTMLElement, tone: Tone, parts: NoticeParts): void {
+  setHidden(box, false);
+  setClass(box, `notice ${tone}`);
+  setHtml(box, noticeHtml(tone, parts));
+}
+
+// ── Buttons ──
+
+/** A button's content: an optional icon, then its label. */
+export function label(text: string, ic?: IconName): string {
+  return `${ic ? icon[ic] : ''}${esc(text)}`;
+}
+
+/** Set a button's label (and icon); unchanged labels aren't rewritten. */
+export function setLabel(button: HTMLElement, text: string, ic?: IconName): void {
+  setHtml(button, label(text, ic));
+}
+
+/** The busy look: disabled, a spinner and an "…ing…" label. */
+export function setBusy(button: HTMLButtonElement, busyLabel: string): void {
+  button.disabled = true;
+  setAttr(button, 'aria-busy', 'true');
+  setHtml(button, `<span class="spinner"></span>${esc(busyLabel)}`);
+}
 
 /**
  * Run `work`; a failure becomes an error toast. With `button`, it is disabled
- * (optionally showing `label`) until the work is done, plus `holdMs` — so a
- * second click can't start it twice.
+ * (with the busy look and `label`, if given) until the work is done, plus
+ * `holdMs` — so a second click can't start it twice.
  */
 export async function run<T>(work: () => Promise<T>, opts: { button?: HTMLButtonElement; label?: string; holdMs?: number } = {}): Promise<T | undefined> {
-  const { button, label, holdMs = 0 } = opts;
-  const before = button?.textContent ?? '';
-  if (button) { button.disabled = true; if (label) setText(button, label); }
+  const { button, label: busyLabel, holdMs = 0 } = opts;
+  const before = button?.innerHTML ?? '';
+  if (button) {
+    if (busyLabel) setBusy(button, busyLabel);
+    else { button.disabled = true; setAttr(button, 'aria-busy', 'true'); }
+  }
   try {
     return await work();
   } catch (e) {
@@ -74,7 +129,11 @@ export async function run<T>(work: () => Promise<T>, opts: { button?: HTMLButton
     return undefined;
   } finally {
     if (button) {
-      const restore = (): void => { button.disabled = false; if (label) setText(button, before); };
+      const restore = (): void => {
+        button.disabled = false;
+        setAttr(button, 'aria-busy', null);
+        if (busyLabel) setHtml(button, before);
+      };
       if (holdMs) setTimeout(restore, holdMs); else restore();
     }
   }
@@ -87,6 +146,8 @@ export interface ConfirmOptions {
   body: string;
   /** The confirming button's label. */
   ok: string;
+  /** The other button's label (default "Cancel"; change it when `ok` says "Cancel…"). */
+  cancel?: string;
   /** Red for actions that remove something; blue for safe ones. */
   tone?: 'danger' | 'primary';
 }
@@ -95,7 +156,7 @@ export interface ConfirmOptions {
 let settle: ((ok: boolean) => void) | null = null;
 let listening = false;
 
-export function confirmDialog({ title, body, ok, tone = 'danger' }: ConfirmOptions): Promise<boolean> {
+export function confirmDialog({ title, body, ok, cancel = 'Cancel', tone = 'danger' }: ConfirmOptions): Promise<boolean> {
   const dlg = el<HTMLDialogElement>('confirm-dialog');
   if (!listening) {
     listening = true;
@@ -116,6 +177,7 @@ export function confirmDialog({ title, body, ok, tone = 'danger' }: ConfirmOptio
   setText(el('confirm-title'), title);
   setText(el('confirm-body'), body);
   setText(okBtn, ok);
+  setText(el('confirm-cancel'), cancel);
   setClass(okBtn, `btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}`);
   return new Promise(resolve => {
     settle = resolve;
@@ -128,8 +190,9 @@ export function confirmDialog({ title, body, ok, tone = 'danger' }: ConfirmOptio
 
 // ── Building blocks for lists ──
 
-export function emptyState(icon: string, title: string, hint = '', actions = ''): string {
-  return `<div class="empty-state"><div class="empty-icon" aria-hidden="true">${icon}</div>`
+/** Empty state: icon in a circle · title · hint · actions (one primary, or a secondary for "try again"). */
+export function emptyState(ic: IconName, title: string, hint = '', actions = '', tone: 'info' | 'bad' = 'info'): string {
+  return `<div class="empty-state"><div class="empty-icon${tone === 'bad' ? ' bad' : ''}">${icon[ic]}</div>`
     + `<p class="empty-title">${esc(title)}</p>${hint ? `<p class="empty-hint">${esc(hint)}</p>` : ''}`
     + `${actions ? `<div class="empty-actions">${actions}</div>` : ''}</div>`;
 }
@@ -138,7 +201,12 @@ export function loadingState(text: string): string {
   return `<div class="loading-state" role="status"><span class="spinner"></span>${esc(text)}</div>`;
 }
 
-export const findMusicButton = `<button class="btn btn-primary" data-action="goto-search">🔍 Find music</button>`;
+/** A status label with a tone, e.g. "On your USB". */
+export function pill(text: string, tone: Tone | '' = '', ic?: IconName): string {
+  return `<span class="pill${tone ? ` ${tone}` : ''}">${label(text, ic)}</span>`;
+}
+
+export const findMusicButton = `<button class="btn btn-primary" data-action="goto-search">${label('Find music', 'search')}</button>`;
 
 /**
  * Thumbnails are shown at 64×36: ask YouTube for its 120×90 image instead of

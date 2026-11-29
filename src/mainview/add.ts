@@ -10,5 +10,5 @@ export async function addSongs(songs: NewSong[]): Promise<void> {
   const already = r.skipped ? ` (${r.skipped} already added)` : '';
   if (r.added === 1 && songs.length === 1) toast(`Added “${songs[0]!.title}”`);
   else if (r.added) toast(`Added ${plural(r.added, 'song')}${already}`);
-  else toast('Already in your downloads');
+  else toast('Already in Downloads');
 }

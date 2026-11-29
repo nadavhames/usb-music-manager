@@ -9,6 +9,7 @@
 import { api, connect } from './api';
 import { initBanners, showClosePending, showRecovered, showUpdateAvailable } from './banners';
 import { el } from './dom';
+import { fillIcons } from './icons';
 import { isView, renderCurrent, showView } from './nav';
 import { initPlayer } from './player';
 import { initReportChips } from './report';
@@ -84,6 +85,7 @@ async function loadSettings(attempt = 0): Promise<void> {
 }
 
 function boot(): void {
+  fillIcons();
   applyTheme();
   initBanners();
   initSidebar();

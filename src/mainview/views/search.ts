@@ -7,7 +7,7 @@ import { ADD_LABELS, addState } from '../lookups';
 import { defineView, whenShown } from '../nav';
 import { isPlaying, playPreview, stopPlayer } from '../player';
 import { loadPref, savePref, state, subscribe } from '../store';
-import { codeChip, emptyState, loadingState, thumbImg, toastProblem } from '../ui';
+import { codeChip, emptyState, label, loadingState, pill, setLabel, thumbImg, toastProblem } from '../ui';
 
 // ============================================================
 // "Find music": YouTube search, links and playlists, previews, "Add to USB".
@@ -91,7 +91,7 @@ export async function runSearch(query: string, count = PAGE): Promise<void> {
 /** What to do about a search error, by its kind. */
 function errorHint(code: string): string {
   switch (code) {
-    case 'network': return 'Once you’re back online, click Try again.';
+    case 'network': return 'Once you’re back online, click “Try again”.';
     case 'video': return 'Check the link, or try searching by song name instead.';
     default: return 'Please try again.';
   }
@@ -103,8 +103,8 @@ function resultRow(r: YoutubeSearchResult, i: number): string {
   const st = addState(r.url);
   // A song that's already added or on the stick says so instead of offering a duplicate.
   const add = st === 'none'
-    ? `<button class="btn btn-primary btn-sm" data-action="add" aria-label="Add ${title} to USB">${ADD_LABELS.none}</button>`
-    : `<span class="pill${st === 'on-usb' ? ' ok' : ''}">${ADD_LABELS[st]}</span>`;
+    ? `<button class="btn btn-secondary" data-action="add" aria-label="Add ${title} to USB">${label(ADD_LABELS.none, 'download')}</button>`
+    : pill(ADD_LABELS[st], st === 'on-usb' ? 'ok' : 'info', 'check');
   return `<div class="row" data-idx="${i}">
       ${thumbImg(r.thumbnail)}
       <div class="row-body">
@@ -112,7 +112,7 @@ function resultRow(r: YoutubeSearchResult, i: number): string {
         <div class="row-meta">${esc([r.channelName, r.duration].filter(Boolean).join(' · '))}</div>
       </div>
       <div class="row-actions">
-        <button class="btn btn-ghost btn-sm btn-preview" data-action="preview" aria-pressed="${previewing}" aria-label="${previewing ? 'Stop preview of' : 'Preview'} ${title}">${previewing ? '■ Stop' : '▶ Preview'}</button>
+        <button class="btn btn-ghost btn-preview" data-action="preview" aria-pressed="${previewing}" aria-label="${previewing ? 'Stop preview of' : 'Preview'} ${title}">${previewing ? label('Stop', 'stop') : label('Preview', 'play')}</button>
         <span class="add-slot">${add}</span>
       </div>
     </div>`;
@@ -131,14 +131,14 @@ function renderSummary(): void {
   if (search.isPlaylist && search.results.length > 1) {
     const fresh = search.results.filter(r => addState(r.url) === 'none').length;
     setHidden(bar, false);
-    setText(el('search-summary-text'), `${plural(search.results.length, 'video')} in this playlist`);
+    setText(el('search-summary-text'), `${plural(search.results.length, 'song')} in this playlist`);
     setHidden(addAll, false);
     setDisabled(addAll, fresh === 0);
-    setText(addAll, fresh === 0 ? '✓ All added' : `⬇ Add ${fresh === search.results.length ? 'all' : fresh} to USB`);
+    setLabel(addAll, fresh === 0 ? 'All added' : `Add ${fresh === search.results.length ? 'all' : fresh} to USB`, fresh === 0 ? 'check' : 'download');
     setHidden(el('show-playlist-btn'), true);
   } else if (search.playlistUrl) {
     setHidden(bar, false);
-    setText(el('search-summary-text'), 'This video is part of a playlist.');
+    setText(el('search-summary-text'), 'This song is part of a playlist.');
     setHidden(addAll, true);
     setHidden(el('show-playlist-btn'), false);
   } else {
@@ -156,17 +156,17 @@ function render(): void {
     const ytdlp = state.tools?.tools.find(t => t.name === 'ytdlp');
     setHtml(list, !search.pendingQuery ? loadingState(`Searching for “${search.lastQuery}”…`)
       // The banner at the top says what went wrong and offers "Try again".
-      : ytdlp?.status === 'error' ? emptyState('⏳', `Your search for “${search.pendingQuery}” is waiting`, 'The app couldn’t finish setting up yet (see the message at the top). Your search runs by itself as soon as it’s ready.')
-      : loadingState('Setting up the downloader (first run only) — your search will run by itself…'));
+      : ytdlp?.status === 'error' ? emptyState('clock', `Your search for “${search.pendingQuery}” is waiting`, 'The app couldn’t finish setting up yet (see the message at the top). Your search runs by itself as soon as it’s ready.')
+      : loadingState('Getting ready (first run only). Your search runs by itself in a moment…'));
     return;
   }
   if (!results.length) {
     setHidden(el('search-summary'), true);
     setHtml(list, search.error
-      ? emptyState('⚠', search.error, errorHint(search.errorCode), `<button class="btn btn-ghost" data-action="retry-search">Try again</button>${codeChip(search.incident)}`)
+      ? emptyState('alert', search.error, errorHint(search.errorCode), `<button class="btn btn-secondary" data-action="retry-search">${label('Try again', 'retry')}</button>${codeChip(search.incident)}`, 'bad')
       : search.lastQuery
-        ? emptyState('🤷', `Nothing found for “${search.lastQuery}”`, 'Try different words, or fewer of them.')
-        : emptyState('🎧', 'Find a song to put on your USB', 'Type a song or artist above — or paste a YouTube link or playlist.'));
+        ? emptyState('search', `Nothing found for “${search.lastQuery}”`, 'Try different words, or fewer of them.')
+        : emptyState('search', 'Find a song to put on your USB', 'Type a song or artist above, or paste a YouTube link or playlist.'));
     return;
   }
 
@@ -175,7 +175,7 @@ function render(): void {
   if (search.loadingMore) {
     rows.push({ key: 'more', html: `<div class="more-results">${loadingState('Loading more results…')}</div>` });
   } else if (!search.fromLink && results.length >= search.count && search.count < MAX_RESULTS) {
-    rows.push({ key: 'more', html: '<div class="more-results"><button class="btn btn-ghost" data-action="more-results">More results</button></div>' });
+    rows.push({ key: 'more', html: '<div class="more-results"><button class="btn btn-secondary" data-action="more-results">More results</button></div>' });
   }
   reconcile(list, rows);
 }

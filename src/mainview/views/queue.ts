@@ -1,10 +1,11 @@
 import type { QueueItem, QueueStatus } from '../../shared/types';
 import { api } from '../api';
-import { el, esc, onAction, reconcile, replaceRow, rowPatched, setClass, setHidden, setStyle, setText } from '../dom';
+import { el, esc, onAction, reconcile, replaceRow, rowPatched, setHidden, setStyle, setText } from '../dom';
 import { plural } from '../format';
 import { defineView, whenShown } from '../nav';
 import { isReady, state, subscribe } from '../store';
-import { codeChip, confirmDialog, emptyState, findMusicButton, outcome, run, thumbImg, toast } from '../ui';
+import { icon } from '../icons';
+import { codeChip, confirmDialog, emptyState, findMusicButton, label, outcome, run, showNotice, thumbImg, toast } from '../ui';
 
 // ============================================================
 // "Downloads": each song from download → MP3 → copy to the USB.
@@ -14,21 +15,25 @@ import { codeChip, confirmDialog, emptyState, findMusicButton, outcome, run, thu
 
 const ACTIVE = new Set<QueueStatus>(['pending', 'downloading', 'converting', 'waiting-usb', 'copying']);
 const RUNNING = new Set<QueueStatus>(['downloading', 'converting', 'copying']);
+/** The colour of each status line: running is the accent, done is ok, failed is bad (waiting for the USB: see queueRow). */
+const TONE: Record<QueueStatus, 'info' | 'ok' | 'warn' | 'bad' | ''> = {
+  pending: '', downloading: 'info', converting: 'info', copying: 'info', 'waiting-usb': '', complete: 'ok', error: 'bad', cancelled: '',
+};
 
 /** Rows whose "details" are open, and their raw error text (fetched on demand). */
 const expanded = new Set<string>();
 const details = new Map<string, string>();
 
 /** Why downloaded songs aren't being copied right now (null: they will be shortly). */
-function usbBlock(): { short: string; advice: string; warn: boolean } | null {
+function usbBlock(): { short: string; title: string; advice: string; warn: boolean } | null {
   const u = state.usb;
   switch (u.phase) {
-    case 'absent': return { short: 'waiting for your USB', advice: 'Plug in your USB and they’ll be copied automatically.', warn: false };
-    case 'unreadable': return { short: 'waiting — your USB needs repair', advice: 'Your USB needs repair first — open “On my USB” to fix it.', warn: true };
-    case 'repairing': case 'formatting': return { short: 'waiting for the USB repair', advice: 'They’ll be copied when the USB repair finishes.', warn: false };
-    case 'ejecting': return { short: 'the USB is being removed', advice: 'The USB is being removed.', warn: false };
+    case 'absent': return { short: 'waiting for your USB', title: 'Plug in your USB', advice: 'They’re copied automatically when you plug it in.', warn: false };
+    case 'unreadable': return { short: 'your USB needs repair', title: 'Your USB needs repair', advice: 'Open “On my USB” to fix it, then they’re copied automatically.', warn: true };
+    case 'repairing': case 'formatting': return { short: 'waiting for the repair to finish', title: 'Your USB is being repaired', advice: 'They’re copied when the repair finishes.', warn: false };
+    case 'ejecting': return { short: 'your USB is being removed', title: 'Your USB is being removed', advice: 'They’re copied the next time you plug it in.', warn: false };
     case 'ready': return u.drive?.readOnly
-      ? { short: 'waiting — your USB is locked', advice: 'Your USB is locked: slide the lock switch on the stick, then unplug it and plug it back in.', warn: true }
+      ? { short: 'your USB is locked', title: 'Your USB is locked (write-protected)', advice: 'Slide the lock switch on the side of the USB, then unplug it and plug it back in.', warn: true }
       : null;
   }
 }
@@ -38,9 +43,9 @@ function statusText(i: QueueItem): string {
     case 'pending': return i.error ? 'Waiting for internet…' : state.tools && !state.tools.ready ? 'Waiting for first-time setup…' : 'Waiting…';
     case 'downloading': return `Downloading… ${i.progress}%${i.progressNote ? ` · ${i.progressNote}` : ''}`;
     case 'converting': return 'Converting to MP3…';
-    case 'waiting-usb': { const b = usbBlock(); return b ? `Downloaded · ${b.short}` : i.error ?? 'Ready — copying shortly'; }
+    case 'waiting-usb': { const b = usbBlock(); return b ? `Downloaded · ${b.short}` : i.error ?? 'Downloaded · copying shortly'; }
     case 'copying': return `Copying to USB… ${i.progress}%`;
-    case 'complete': return `✓ On your USB${i.usbFilename ? ` as ${i.usbFilename}` : ''}`;
+    case 'complete': return `On your USB${i.usbFilename ? ` as ${i.usbFilename}` : ''}`;
     case 'error': return i.error ?? 'Failed';
     case 'cancelled': return 'Cancelled';
   }
@@ -53,17 +58,18 @@ function queueRow(i: QueueItem): string {
   if (i.status === 'error' && i.hasDetail) {
     actions.push(`<button class="link-btn" data-action="details" aria-expanded="${expanded.has(i.id)}">${expanded.has(i.id) ? 'Hide details' : 'Details'}</button>`);
   }
-  if (ACTIVE.has(i.status)) actions.push(`<button class="btn-icon" data-action="cancel" title="Cancel" aria-label="Cancel ${title}">✕</button>`);
+  if (ACTIVE.has(i.status)) actions.push(`<button class="btn-icon" data-action="cancel" title="Cancel" aria-label="Cancel ${title}">${icon.x}</button>`);
   if (i.status === 'error' || i.status === 'cancelled') {
-    actions.push('<button class="btn btn-ghost btn-sm" data-action="retry">↻ Retry</button>');
-    actions.push(`<button class="btn-icon" data-action="remove" title="Remove from list" aria-label="Remove ${title} from the list">🗑</button>`);
+    actions.push(`<button class="btn btn-secondary" data-action="retry" aria-label="Retry ${title}">${label('Retry', 'retry')}</button>`);
+    actions.push(`<button class="btn-icon danger" data-action="remove" title="Remove from list" aria-label="Remove ${title} from the list">${icon.trash}</button>`);
   }
-  const tone = i.status === 'waiting-usb' && i.error && !usbBlock() ? 'error' : i.status;
+  const block = i.status === 'waiting-usb' ? usbBlock() : null;
+  const tone = i.status !== 'waiting-usb' ? TONE[i.status] : block ? (block.warn ? 'warn' : '') : i.error ? 'bad' : '';
   return `<div class="row" data-qid="${esc(i.id)}" data-status="${i.status}">
     ${thumbImg(i.thumbnail)}
     <div class="row-body">
       <div class="row-title" title="${title}">${title}</div>
-      <div class="q-status ${tone}">${running ? '<span class="spinner"></span>' : ''}<span class="q-text">${esc(statusText(i))}</span></div>
+      <div class="q-status${tone ? ` tone-${tone}` : ''}"><span class="q-text">${esc(statusText(i))}</span></div>
       ${running ? `<div class="progress-track"><div class="progress-bar${i.status === 'converting' ? ' indeterminate' : ''}" style="--p:${i.progress / 100}"></div></div>` : ''}
       ${i.status === 'error' && i.incident ? `<div class="q-code">${codeChip(i.incident)}</div>` : ''}
       ${i.status === 'error' && expanded.has(i.id) ? `<pre class="q-detail">${esc(details.get(i.id) ?? 'Loading…')}</pre>` : ''}
@@ -93,6 +99,8 @@ function render(): void {
   if (downloading) parts.push(`${downloading} downloading`);
   if (pending) parts.push(`${pending} waiting`);
   if (waiting) parts.push(`${waiting} ready for USB`);
+  if (!parts.length && finished) parts.push(`${plural(finished, 'song')} finished`);
+  setHidden(el('queue-toolbar'), !q.length);
   setText(el('queue-summary'), parts.join(' · '));
   setHidden(el('clear-finished-btn'), finished === 0);
   setHidden(el('retry-all-btn'), failed < 2);
@@ -101,7 +109,7 @@ function render(): void {
   renderNotice(waiting);
 
   if (!q.length) {
-    reconcile(el('queue-list'), [{ key: 'empty', html: emptyState('✅', 'Nothing downloading', 'Songs you add show up here while they download and copy to your USB.', findMusicButton) }]);
+    reconcile(el('queue-list'), [{ key: 'empty', html: emptyState('download', 'Nothing downloading', 'Songs you add show up here while they download and copy to your USB.', findMusicButton) }]);
     return;
   }
   // Active first (in order), then finished newest first.
@@ -112,19 +120,19 @@ function render(): void {
 /** One notice for the one thing holding the list up (if any). */
 function renderNotice(waiting: number): void {
   const notice = el('queue-notice');
-  const show = (warn: boolean, text: string): void => { setHidden(notice, false); setClass(notice, warn ? 'notice warn' : 'notice'); setText(notice, text); };
   const block = waiting ? usbBlock() : null;
   const tools = state.tools;
   const broken = tools?.tools.find(t => t.status === 'error');
-  if (block) show(block.warn, `${plural(waiting, 'song')} downloaded and waiting. ${block.advice}`);
-  else if (isReady(state.usb) && state.queue.some(i => i.status === 'waiting-usb' && i.error && /full/i.test(i.error))) {
-    show(true, 'Your USB is full. Delete some songs from “On my USB” and the rest will be copied automatically.');
+  if (block) {
+    showNotice(notice, block.warn ? 'warn' : 'info', { title: block.title,
+      text: `${plural(waiting, 'song')} ${waiting === 1 ? 'is' : 'are'} downloaded and waiting. ${block.advice}` });
+  } else if (isReady(state.usb) && state.queue.some(i => i.status === 'waiting-usb' && i.error && /full/i.test(i.error))) {
+    showNotice(notice, 'warn', { title: 'Your USB is full', text: 'Delete some songs in “On my USB” and the rest are copied automatically.' });
   } else if (tools && !tools.ready && state.queue.some(i => ACTIVE.has(i.status))) {
-    show(!!broken, broken
-      ? `The downloader isn’t ready: ${broken.error ?? 'setup failed'} (Settings → “Check now”).`
-      : 'Setting up the downloader (first run only). Downloads will start by themselves in a moment.');
+    if (broken) showNotice(notice, 'warn', { title: 'The downloader isn’t ready', text: `${esc(broken.error ?? 'Setup didn’t finish.')} Click “Check now” in Settings to try again.` });
+    else showNotice(notice, 'info', { busy: true, title: 'Setting up the downloader', text: 'First run only. Downloads start by themselves in a moment.' });
   } else if (state.queue.some(i => i.status === 'pending' && i.error)) {
-    show(true, 'No internet connection — downloads continue automatically when it’s back.');
+    showNotice(notice, 'warn', { title: 'No internet connection', text: 'Downloads carry on by themselves when it’s back.' });
   } else {
     setHidden(notice, true);
   }
@@ -188,7 +196,7 @@ export function initQueue(): void {
     void run(() => call(id)).then(r => {
       if (r?.success) return;
       btn.disabled = false;
-      if (r) outcome(false, null, r, 'That didn’t work — please try again.');
+      if (r) outcome(false, null, r, 'That didn’t work. Please try again.');
     });
   });
   el('clear-finished-btn').addEventListener('click', () => void run(() => api.clearFinished()));
@@ -199,8 +207,9 @@ export function initQueue(): void {
   el('cancel-all-btn').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: 'Cancel all waiting songs?',
-      body: 'Songs that are waiting to download or waiting for the USB will be cancelled. You can retry them later.',
-      ok: 'Cancel them',
+      body: 'Songs that are waiting to download or waiting for your USB are cancelled. You can retry them later.',
+      ok: 'Cancel all waiting',
+      cancel: 'Keep them',
     });
     if (!ok) return;
     const r = await run(() => api.cancelAllWaiting());

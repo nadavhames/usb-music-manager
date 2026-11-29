@@ -9,7 +9,7 @@ import { state } from './store';
 
 export async function copyReport(code?: string): Promise<void> {
   const r = await run(() => api.copyReport(code));
-  if (r) outcome(r.success, 'Problem report copied — paste it into an email or message to whoever helps you with this app.', r, 'Could not copy the report');
+  if (r) outcome(r.success, 'Problem report copied. Paste it into an email or message to whoever helps you.', r, 'Couldn’t copy the report.');
 }
 
 /**
@@ -20,7 +20,7 @@ export async function copyReport(code?: string): Promise<void> {
 async function sendReport(code?: string): Promise<void> {
   const viaEmailApp = async (): Promise<void> => {
     const r = await run(() => api.openReportEmail(code));
-    if (r) outcome(r.success, 'Your email program opened — paste the report (Ctrl+V) and press Send.', r, 'Could not open email');
+    if (r) outcome(r.success, 'Your email program opened. Paste the report (Ctrl+V) and press Send.', r, 'Couldn’t open your email program.');
   };
   try {
     const p = await api.getEmailReport(code);
@@ -32,7 +32,7 @@ async function sendReport(code?: string): Promise<void> {
       signal: AbortSignal.timeout(20_000),
     });
     const j = await res.json().catch(() => ({})) as { success?: boolean };
-    if (res.ok && j.success) toast('Report sent — thank you!');
+    if (res.ok && j.success) toast('Report sent. Thank you!');
     else await viaEmailApp();
   } catch {
     await viaEmailApp();
@@ -53,20 +53,20 @@ export async function askEmailReport(): Promise<void> {
 
 export async function saveReport(): Promise<void> {
   const r = await run(() => api.saveReport());
-  if (r) outcome(!!r.path, 'Report saved to your Desktop — attach it to an email.', r, 'Could not save the report');
+  if (r) outcome(!!r.path, 'Report saved to your Desktop. Attach it to an email.', r, 'Couldn’t save the report.');
 }
 
 export async function askGithubReport(): Promise<void> {
   const ok = await confirmDialog({
     title: 'Report the problem on GitHub?',
-    body: 'Your browser opens a new GitHub issue, already filled in. The full report is copied too — paste it into the box, then click “Submit new issue”. '
-      + 'You need a free GitHub account. What you post there is PUBLIC: it includes song names (your Windows user name is removed).',
+    body: 'Your browser opens a new GitHub issue, already filled in. The full report is copied too: paste it into the box, then click “Submit new issue”. '
+      + 'You need a free GitHub account. Everything you post there is public, including song names (your Windows user name is removed).',
     ok: 'Open GitHub',
     tone: 'primary',
   });
   if (!ok) return;
   const r = await run(() => api.reportOnGithub());
-  if (r) outcome(r.success, null, r, 'Could not open the browser');
+  if (r) outcome(r.success, null, r, 'Couldn’t open your browser.');
 }
 
 /** Any problem code anywhere in the window: click → copy the report for it. */

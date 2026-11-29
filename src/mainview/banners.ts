@@ -1,7 +1,8 @@
 import { api } from './api';
-import { el, schedule, setClass, setHidden, setStyle, setText } from './dom';
+import { el, schedule, setAttr, setClass, setHidden, setHtml, setStyle, setText } from './dom';
+import { icon } from './icons';
 import { state, subscribe } from './store';
-import { confirmDialog, run, toast } from './ui';
+import { confirmDialog, run, setBusy, toast } from './ui';
 
 // ============================================================
 // Banners across the top of the window. Each appears only while its
@@ -21,15 +22,15 @@ function renderSetupBanner(): void {
   if (installing) {
     const overall = Math.round(t.tools.reduce((sum, x) => sum + (SETUP_WEIGHT[x.name] ?? 0)
       * (x.status === 'ready' || x.status === 'updating' ? 100 : x.status === 'installing' ? (x.progress ?? 0) : 0), 0));
-    setClass(banner, 'banner banner-info');
-    setText(el('setup-text'), `Getting ready for first use… ${overall}% (only happens once)`);
+    setClass(banner, 'notice banner info');
+    setText(el('setup-text'), `Getting ready for first use… ${overall}%. This only happens once.`);
     setStyle(el('setup-bar'), '--p', String(overall / 100));
   } else if (broken && !t.ready) {
-    setClass(banner, 'banner banner-warn');
-    setText(el('setup-text'), `Couldn’t finish setting up: ${broken.error ?? 'unknown error'}${broken.incident ? ` (code ${broken.incident})` : ''}`);
+    setClass(banner, 'notice banner warn');
+    setText(el('setup-text'), `Couldn’t finish setting up. ${broken.error ?? 'Something went wrong.'}${broken.incident ? ` (code ${broken.incident})` : ''}`);
   }
   setHidden(banner, !installing && !(broken && !t.ready));
-  setHidden(el('setup-spinner'), !installing);
+  setHtml(el('setup-icon'), installing ? '<span class="spinner"></span>' : icon.alert);
   setHidden(el('setup-progress'), !installing);
   setHidden(el('setup-retry-btn'), installing);
 }
@@ -46,13 +47,13 @@ export function showUpdateAvailable(version: string): void {
 
 export function showClosePending(reason: 'copy' | 'repair' | 'format'): void {
   setText(el('close-text'), reason === 'copy'
-    ? 'Finishing the song being copied to your USB — the app will close by itself in a moment.'
-    : `The USB ${reason} is still running — the app will close when it finishes.`);
+    ? 'Finishing the song being copied to your USB. The app closes by itself in a moment.'
+    : `Your USB is still being ${reason === 'repair' ? 'repaired' : 'formatted'}. The app closes when it’s done.`);
   setHidden(el('close-banner'), false);
 }
 
 export function showRecovered(): void {
-  setText(el('recovered-text'), 'Some app data was damaged (probably by a crash or power cut) and was restored from an automatic backup copy.');
+  setText(el('recovered-text'), 'Some app data was damaged, probably by a crash or power cut. It was restored from an automatic backup copy.');
   setHidden(el('recovered-banner'), false);
 }
 
@@ -61,29 +62,31 @@ export function initBanners(): void {
 
   const install = el<HTMLButtonElement>('update-install-btn');
   install.addEventListener('click', async () => {
-    install.disabled = true;
-    setText(install, 'Downloading…');
+    const idle = install.innerHTML;
+    setBusy(install, 'Downloading…');
     // On success the app restarts; only a failure gives the button back.
     const r = await run(() => api.applyUpdate());
     if (!r?.success) {
-      if (r) toast(r.error ?? 'The update failed.', 'error');
+      if (r) toast(r.error ?? 'The update didn’t work.', 'error');
       install.disabled = false;
-      setText(install, 'Update & restart');
+      setAttr(install, 'aria-busy', null);
+      setHtml(install, idle);
     }
   });
   el('update-dismiss-btn').addEventListener('click', () => setHidden(el('update-banner'), true));
   el('recovered-dismiss-btn').addEventListener('click', () => setHidden(el('recovered-banner'), true));
   const retry = el<HTMLButtonElement>('setup-retry-btn');
-  retry.addEventListener('click', () => void retrySetup(retry, 'Trying…'));
+  retry.addEventListener('click', () => void retrySetup(retry, 'Trying again…'));
 
   el('close-now-btn').addEventListener('click', async () => {
     const copying = state.usb.activity === 'copy';
     const ok = await confirmDialog({
       title: 'Close now?',
       body: copying
-        ? 'The song being copied will be left unfinished on the USB; it is cleaned up and copied again next time.'
-        : 'The USB repair will stop partway. You can run it again later.',
+        ? 'The song being copied is left unfinished on your USB. It’s cleaned up and copied again next time.'
+        : 'The repair stops partway. You can run it again later.',
       ok: 'Close now',
+      cancel: 'Keep waiting',
     });
     if (ok) void run(() => api.closeNow());
   });

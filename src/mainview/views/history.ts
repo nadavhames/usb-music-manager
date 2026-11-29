@@ -1,12 +1,14 @@
 import type { BackupSong } from '../../shared/types';
 import { addSongs } from '../add';
 import { api } from '../api';
-import { el, esc, onAction, setDisabled, setHidden, setText } from '../dom';
+import { el, esc, onAction, setAttr, setDisabled, setHidden, setHtml, setText } from '../dom';
 import { errMsg, plural } from '../format';
 import { isOnUsb } from '../lookups';
 import { defineView, showView, whenShown } from '../nav';
 import { isReady, setBackup, state, subscribe } from '../store';
-import { bindFilter, confirmDialog, emptyState, findMusicButton, loadingState, run, thumbImg, toast } from '../ui';
+import { icon } from '../icons';
+import { ADD_LABELS } from '../lookups';
+import { bindFilter, confirmDialog, emptyState, findMusicButton, label, loadingState, pill, run, setLabel, thumbImg, toast } from '../ui';
 import { VirtualList } from '../vlist';
 
 // ============================================================
@@ -34,13 +36,13 @@ function historyRow(b: BackupSong): string {
         <div class="row-meta">${addedOn(b.downloadedAt)}</div>
       </div>
       <div class="row-actions">
-        <span class="add-slot">${there ? '<span class="pill ok">✓ On your USB</span>' : `<button class="btn btn-ghost btn-sm" data-action="readd" aria-label="Put ${title} on the USB">⬇ Put on USB</button>`}</span>
-        <button class="btn-icon btn-danger" data-action="forget" title="Remove from History" aria-label="Remove ${title} from History">🗑</button>
+        <span class="add-slot">${there ? pill(ADD_LABELS['on-usb'], 'ok', 'check') : `<button class="btn btn-secondary" data-action="readd" aria-label="Add ${title} to USB">${label(ADD_LABELS.none, 'download')}</button>`}</span>
+        <button class="btn-icon danger" data-action="forget" title="Remove from History" aria-label="Remove ${title} from History">${icon.trash}</button>
       </div></div>`;
 }
 
 export async function loadBackup(): Promise<void> {
-  try { setBackup(await api.getBackup()); } catch (e) { toast(`Could not load your History: ${errMsg(e)}`, 'error'); }
+  try { setBackup(await api.getBackup()); } catch (e) { toast(`Couldn’t load your History: ${errMsg(e)}`, 'error'); }
 }
 
 function render(): void {
@@ -48,10 +50,10 @@ function render(): void {
   const has = state.backup.length > 0;
   setHidden(btn, !has);
   setHidden(el('backup-toolbar'), !has);
-  if (!state.backupLoaded) { shownFilter = null; list.showMessage(loadingState('Loading…')); return; }
+  if (!state.backupLoaded) { shownFilter = null; list.showMessage(loadingState('Loading your History…')); return; }
   if (!has) {
     shownFilter = null;
-    list.showMessage(emptyState('📂', 'No History yet', 'Every song you add is remembered here, so you can put it back on a new USB later.', findMusicButton));
+    list.showMessage(emptyState('history', 'No History yet', 'Every song you add is remembered here. If you lose your USB, you can add them all to a new one.', findMusicButton));
     return;
   }
 
@@ -61,16 +63,18 @@ function render(): void {
   const settling = state.usb.activity === 'scan' || state.usb.healthRunning;
   const missing = ready ? state.backup.filter(b => !isOnUsb(b)).length : 0;
   setDisabled(btn, !ready || settling || !missing);
-  setText(btn, !ready ? '⬇ Plug in your USB to restore'
-    : settling ? 'Checking what’s on your USB…'
-    : missing ? `⬇ Put ${plural(missing, 'missing song')} back on USB` : '✓ Everything is on your USB');
+  setAttr(btn, 'aria-busy', ready && settling ? 'true' : null);
+  if (!ready) setLabel(btn, 'Plug in your USB to add them', 'plug');
+  else if (settling) setHtml(btn, `<span class="spinner"></span>${esc('Checking what’s on your USB…')}`);
+  else if (missing) setLabel(btn, `Add ${plural(missing, 'missing song')} to USB`, 'download');
+  else setLabel(btn, 'Everything is on your USB', 'check');
   setText(el('backup-count'), plural(state.backup.length, 'song') + (ready && !settling && missing ? ` · ${missing} not on this USB` : ''));
   setHidden(el('backup-filter'), state.backup.length <= 8 && !filter);
 
   const rows = filter ? state.backup.filter(b => b.title.toLowerCase().includes(filter)) : state.backup;
   if (!rows.length) {
     shownFilter = null;
-    list.showMessage(emptyState('🔎', `No songs match “${filter}”`, '', '<button class="btn btn-ghost" data-action="clear-filter">Show all songs</button>'));
+    list.showMessage(emptyState('search', `No songs match “${filter}”`, '', `<button class="btn btn-secondary" data-action="clear-filter">${label('Show all songs')}</button>`));
     return;
   }
   list.setItems(rows, shownFilter !== filter); // a new filter starts at the top
@@ -80,7 +84,7 @@ function render(): void {
 async function forget(b: BackupSong): Promise<void> {
   const ok = await confirmDialog({
     title: 'Remove from History?',
-    body: `“${b.title}” will be removed from your History. Files on the USB are not touched.`,
+    body: `“${b.title}” is removed from your History. Songs on your USB aren’t touched.`,
     ok: 'Remove',
   });
   if (!ok) return;
@@ -92,7 +96,7 @@ async function restoreMissing(): Promise<void> {
   const ids = state.backup.filter(b => !isOnUsb(b)).map(b => b.id);
   const r = await run(() => api.restore(ids), { button: el<HTMLButtonElement>('restore-all-btn') });
   if (!r) return;
-  toast(r.added ? `Putting ${plural(r.added, 'song')} back — see Downloads` : 'Nothing to restore');
+  toast(r.added ? `Adding ${plural(r.added, 'song')} to your USB. See Downloads.` : 'Nothing to add');
   if (r.added) showView('queue');
 }
 
