@@ -45,6 +45,7 @@ with this repository, and say "what does this mean / please fix it".
 | 03 | YouTube bot check | YouTube is blocking this network ("confirm you're not a bot"). Wait; try another network. |
 | 05 | Tools not ready | yt-dlp / ffmpeg / Node.js still installing or missing. |
 | 06 | Tool keeps disappearing | Antivirus quarantining the tools. Add an exception for `%LOCALAPPDATA%\usb-music-manager\tools`. |
+| 07 | Downloader outdated | YouTube changed and yt-dlp can't handle it yet ("unable to extract…", "please report this issue"). The app updates yt-dlp at once (and falls back to its nightly build), then retries the song once. If it persists, a fixed yt-dlp isn't out yet. |
 | 10 | USB missing | The stick was removed or swapped mid-way. |
 | 11 | USB full | Not enough free space for the song. |
 | 12 | USB write-protected | Lock switch on, or a read-only file system. |

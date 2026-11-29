@@ -33,7 +33,7 @@ jobs:
           key: hutch-${{ runner.os }}-${{ hashFiles('bun.lock') }}
 
       - name: Unit tests
-        run: bun test
+        run: bun run test
 
       - name: Determine build environment
         id: build-env

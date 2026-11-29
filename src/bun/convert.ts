@@ -134,6 +134,12 @@ export async function encodeMp3(opts: {
     // seconds, never most of a song. (Skipped if ffprobe isn't there.)
     const [inSec, outSec] = await Promise.all([probeSeconds(opts.ffmpegDir, opts.src), probeSeconds(opts.ffmpegDir, opts.out)]);
     if (inSec !== null && outSec !== null && inSec > 20 && outSec < inSec * 0.5) {
+      // A song that is mostly silence (e.g. a hidden track after minutes of
+      // nothing) legitimately shrinks: encode it once more without trimming.
+      if (opts.sound.skipNonMusic) {
+        console.warn(`[convert] ${inSec}s → ${outSec}s after trimming silence; encoding again without trimming`);
+        return encodeMp3({ ...opts, sound: { ...opts.sound, skipNonMusic: false } });
+      }
       throw new AppError('internal', 'Couldn’t convert this song to MP3. The result was incomplete.', `in ${inSec}s, out ${outSec}s\n${res.stderrTail}`);
     }
     if (!existsSync(opts.out) || statSync(opts.out).size === 0) throw new AppError('internal', 'Couldn’t convert this song to MP3.', res.stderrTail);

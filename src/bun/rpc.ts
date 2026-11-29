@@ -143,7 +143,7 @@ export function createAppRpc(ctx: RpcContext) {
               allowedFileTypes: 'json', canChooseFiles: true, canChooseDirectory: false, allowsMultipleSelection: false,
             });
             const file = picked.find(Boolean);
-            if (!file) return { added: 0 };
+            if (!file) return { added: 0, cancelled: true };
             const added = importHistoryFrom(readFileSync(file, 'utf-8'));
             ctx.historyChanged();
             return { added };

@@ -273,7 +273,7 @@ export type AppRPC = {
       /** Saves History to Documents and shows it in Explorer. */
       exportHistory:        { params: Empty; response: { path?: string; error?: string; incident?: string } };
       /** Asks for a file, merges it into History. */
-      importHistory:        { params: Empty; response: { added: number; error?: string; incident?: string } };
+      importHistory:        { params: Empty; response: { added: number; cancelled?: boolean; error?: string; incident?: string } };
       // Settings / tools
       getSettings:          { params: Empty; response: AppSettings };
       setTheme:             { params: { theme: Theme }; response: Empty };

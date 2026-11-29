@@ -41,7 +41,7 @@ const KIND: Record<ErrorCode, string> = {
   'permission': '17', 'cancelled': '18', 'video': '20', 'internal': '40',
 };
 const REASON: Record<ErrorReason, string> = {
-  'stalled': '02', 'bot-check': '03', 'tool-vanished': '06', 'fat32-4gb': '14',
+  'stalled': '02', 'bot-check': '03', 'tool-vanished': '06', 'downloader-outdated': '07', 'fat32-4gb': '14',
   'private': '21', 'age': '22', 'removed': '23', 'members': '24', 'live': '25', 'geo': '26', 'no-audio': '27', 'unsupported-url': '28',
   'pc-disk-full': '30',
 };

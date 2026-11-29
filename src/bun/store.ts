@@ -152,7 +152,7 @@ export function writeJsonAtomic(file: string, value: unknown): void {
  * Windows antivirus / indexer can briefly hold a handle on a freshly written
  * file and make rename fail with EPERM/EBUSY. Retry a few times.
  */
-function renameRetry(from: string, to: string): void {
+export function renameRetry(from: string, to: string): void {
   let lastErr: unknown;
   for (let i = 0; i < 6; i++) {
     try {

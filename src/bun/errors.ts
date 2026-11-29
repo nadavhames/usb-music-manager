@@ -43,7 +43,11 @@ export class AppError extends Error {
 export type ErrorReason =
   | 'stalled' | 'bot-check'
   | 'private' | 'age' | 'removed' | 'members' | 'live' | 'geo' | 'no-audio' | 'unsupported-url'
-  | 'pc-disk-full' | 'fat32-4gb' | 'tool-vanished';
+  | 'pc-disk-full' | 'fat32-4gb' | 'tool-vanished'
+  | 'downloader-outdated';  // YouTube changed; yt-dlp needs an update
+
+/** Reasons that are about the video itself: a newer yt-dlp can't fix these. */
+export const VIDEO_REASONS: ReadonlySet<ErrorReason> = new Set(['private', 'age', 'removed', 'members', 'live', 'geo', 'unsupported-url']);
 
 /** Is `e` an AppError with one of these codes? */
 export const isCode = (e: unknown, ...codes: ErrorCode[]): e is AppError => e instanceof AppError && codes.includes(e.code);
