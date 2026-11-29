@@ -512,12 +512,11 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
     transition(item, 'pending', { progress: 0 });
     // Wake the worker afterwards: a repair that leaves the tools "ready"
     // throughout (an update, not an install) would otherwise never kick it.
-    // Second time: force a check of both tools; a tool that no longer starts
-    // (antivirus removed one of its files) is reinstalled even at the same version.
-    const repairs = n === 2
-      ? Promise.all([ensureTool('ytdlp', { force: true }), ensureTool('ffmpeg', { force: true })]).then(() => runToolMaintenance())
-      : runToolMaintenance();
-    void repairs.then(kick);
+    // Force a check of both tools: a tool that no longer starts (antivirus
+    // removed one of its files) is reinstalled, even at the same version.
+    // (A tool that starts fine costs one quick self-test.)
+    void Promise.all([ensureTool('ytdlp', { force: true }), ensureTool('ffmpeg', { force: true })])
+      .then(() => runToolMaintenance()).then(kick);
     return 'stop';
   }
 

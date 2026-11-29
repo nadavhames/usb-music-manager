@@ -147,7 +147,7 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
     output = null;
 
     const written = (await stat(tmpPath)).size;
-    if (written !== size) throw new AppError('usb-io', 'The copy didn’t match the original, so your USB may be damaged. Open “My songs” and choose Repair USB.', `${written} of ${size} bytes`);
+    if (written !== size) throw new AppError('usb-io', 'The copy didn’t match the original, so your USB may be damaged. In “My songs”, open the ⋯ menu and choose Check this USB for problems.', `${written} of ${size} bytes`);
 
     // Last moment a cancel is honoured: after the rename the song is on the stick.
     if (signal.aborted) throw cancelledError();
