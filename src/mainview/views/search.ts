@@ -106,7 +106,7 @@ function resultRow(r: YoutubeSearchResult, i: number): string {
   const add = st === 'none'
     ? `<button class="btn btn-secondary" data-action="add" aria-label="Add ${title} to USB">${label(ADD_LABELS.none, 'download')}</button>`
     : pill(ADD_LABELS[st], st === 'on-usb' ? 'ok' : 'info', 'check');
-  // The thumbnail is the preview button: a play icon on hover and focus, a stop icon while it plays.
+  // The cover is the preview button: a play button always on it, stop while it plays.
   const tip = previewing ? 'Stop preview' : `Preview ${title}`;
   return `<div class="row" data-idx="${i}">
       <button class="thumb-btn" data-action="preview" aria-pressed="${previewing}" aria-label="${tip}" title="${previewing ? 'Stop preview' : 'Preview'}">${thumbImg(r.thumbnail)}<span class="thumb-overlay">${previewing ? icon.stop : icon.play}</span></button>
@@ -148,8 +148,12 @@ function renderSummary(): void {
   }
 }
 
+/** "Click a cover to hear a preview" shows until the first preview. */
+let previewedOnce = loadPref('previewedOnce') === '1';
+
 function render(): void {
   renderRecent();
+  setHidden(el('preview-hint'), previewedOnce || !search.results.length || (search.searching && !search.loadingMore));
   const list = el('search-results');
   const { results } = search;
 
@@ -210,6 +214,7 @@ export function initSearch(): void {
     const r = search.results[Number(target.closest<HTMLElement>('.row[data-idx]')?.dataset['idx'])];
     if (!r) return;
     if (action === 'preview') {
+      if (!previewedOnce) { previewedOnce = true; savePref('previewedOnce', '1'); setHidden(el('preview-hint'), true); }
       if (isPlaying('preview', r.url)) stopPlayer(); // second click stops
       else void playPreview(r.url, r.title, r.thumbnail);
     }

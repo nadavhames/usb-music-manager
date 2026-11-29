@@ -102,7 +102,7 @@ error details.
 | Ghost | `.btn.btn-ghost` | Low-emphasis labelled actions next to a stronger one ("Select all") |
 | Danger | `.btn.btn-danger` | The confirming step of a destructive action ("Delete", "Delete selected…"). It takes the primary's place |
 | Icon | `.btn-icon` (+ `.danger`) | Repeated per-row actions: play/pause, delete, cancel, remove, close, "More options". Always has an `aria-label` and a `title` |
-| Thumbnail | `.thumb-btn` | Find music: the result's thumbnail is its preview button. A play icon shows on row hover and focus; the previewing row always shows stop. `aria-label` "Preview <title>" / "Stop preview", `aria-pressed` |
+| Thumbnail | `.thumb-btn` | Find music: the cover is its preview button. A round play button is always visible on it (the cover darkens and the button grows on hover/focus); the previewing row shows stop. Until the first preview, a one-line hint above the results says “Click a cover to hear a preview.” `aria-label` "Preview <title>" / "Stop preview", `aria-pressed` |
 | Link | `.link-btn` | Inline text actions: "Details", "Clear", the report links in Settings |
 
 - All buttons are 32px high with 13px/500 text. There are no small or large
