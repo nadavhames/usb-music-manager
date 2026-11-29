@@ -1,0 +1,64 @@
+name: CI (Windows build check)
+
+# Runs on every push and pull request, so a broken build or test is caught
+# immediately instead of at release time. The built app is uploaded as an
+# artifact (Actions → this run → Artifacts) to try on a real Windows PC.
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['v*']   # tags are handled by release.yml
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Cache Electrobun devkit
+        uses: actions/cache@v4
+        with:
+          path: ~/.hutch
+          key: hutch-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Unit tests
+        run: bun test
+
+      - name: Build app (dev build — no release upload)
+        run: bun run build
+
+      - name: List build output
+        shell: pwsh
+        run: |
+          if (Test-Path build) { Get-ChildItem -Recurse build | Select-Object -First 60 FullName, Length | Format-Table -AutoSize | Out-String -Width 300 }
+          if (Test-Path artifacts) { Get-ChildItem artifacts | Format-Table -AutoSize | Out-String -Width 300 }
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: usb-music-manager-windows-${{ github.sha }}
+          path: |
+            build/
+            artifacts/
+          if-no-files-found: warn
+          retention-days: 14
