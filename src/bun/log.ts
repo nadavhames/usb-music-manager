@@ -10,10 +10,9 @@
 
 import { appendFileSync, renameSync, statSync, mkdirSync } from 'fs';
 import { join } from 'path';
-import { LOCAL_DIR } from './paths';
+import { LOG_DIR } from './paths';
 
-export const LOG_DIR = join(LOCAL_DIR, 'logs');
-const LOG_FILE = join(LOG_DIR, 'app.log');
+export const LOG_FILE = join(LOG_DIR, 'app.log');
 const MAX_BYTES = 1024 * 1024;
 
 let buffer: string[] = [];

@@ -25,9 +25,11 @@ import { join } from 'path';
 import type { QueueItem, QueueStatus } from '../shared/types';
 import { DATA_DIR } from './paths';
 import { JsonStore, isObj, num, str } from './store';
-import { AppError, isCode, userMessage } from './errors';
-import { recordIncident } from './incidents';
-import { addToBackup, videoKey } from './data';
+import { AppError, cancelledError, isCode } from './errors';
+import { recordIncident, reportProblem } from './incidents';
+import { addToBackup } from './data';
+import { videoKey } from './links';
+import { Backoff } from './retry';
 import { downloadToStaging, findStagedFile, cleanupItemFiles, sweepOrphans } from './ytdlp';
 import { healAfterFailure, getToolsStatus, ensureFreshYtdlp, runToolMaintenance, ensureTool } from './tools';
 import { detectDrives } from './usb';
@@ -50,6 +52,7 @@ const TRANSITIONS: Record<QueueStatus, QueueStatus[]> = {
   'cancelled':   ['pending', 'waiting-usb', 'complete'],
 };
 const ACTIVE: QueueStatus[] = ['pending', 'downloading', 'converting', 'waiting-usb', 'copying'];
+const isActive = (i: QueueItem) => ACTIVE.includes(i.status);
 
 // --------------------------------------------------------------------------
 // Persistence
@@ -83,8 +86,28 @@ function normalizeQueue(raw: unknown): QueueItem[] | null {
 
 const store = new JsonStore<QueueItem[]>(join(DATA_DIR, 'queue.json'), () => [], normalizeQueue, 1000);
 const queue: QueueItem[] = store.get();
-const attempts = new Map<string, number>();
+/** Per-item bookkeeping that lives only while the app runs. */
+const attempts = new Map<string, number>();      // download failures (self-heal retries once)
+const toolFailures = new Map<string, number>();  // 'tools-not-ready' failures
+const lastProgressSent = new Map<string, number>();
 const controllers = new Map<string, AbortController>();
+
+/** Set by stopAll (shutdown/update): the workers start nothing new. */
+let stopped = false;
+/** Pending follow-ups (network retry, copy retry, auto-remove), cleared on stop. */
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Run `fn` in `ms` unless stopped; scheduling the same `key` again replaces the earlier one. */
+function later(key: string, ms: number, fn: () => void): void {
+  clearTimeout(timers.get(key));
+  timers.set(key, setTimeout(() => { timers.delete(key); if (!stopped) fn(); }, ms));
+}
+
+/** Drop the in-memory bookkeeping of an item that left the queue or starts over. */
+function forget(id: string): void {
+  attempts.delete(id);
+  toolFailures.delete(id);
+  lastProgressSent.delete(id);
+}
 
 /**
  * Crash/close recovery — this is initialisation, not a transition: whatever
@@ -137,9 +160,28 @@ function forUi(i: QueueItem): QueueItem {
   return { ...rest, hasDetail: !!errorDetail };
 }
 
+// Inside batch() changes are collected and saved/pushed once: "Cancel all
+// waiting" on 300 songs is one push of the list, not 300.
+let batching = false;
+let batched: { immediate: boolean } | null = null;
+
 function notify(immediate = false): void {
+  if (batching) { batched = { immediate: immediate || !!batched?.immediate }; return; }
   store.set(queue, { immediate });
   deps?.onChange(queue.map(forUi));
+}
+
+function batch<T>(fn: () => T): T {
+  if (batching) return fn();
+  batching = true;
+  try {
+    return fn();
+  } finally {
+    batching = false;
+    const b = batched;
+    batched = null;
+    if (b) notify(b.immediate);
+  }
 }
 
 /**
@@ -147,17 +189,15 @@ function notify(immediate = false): void {
  * is written to disk immediately: a crash right after a copy must never make
  * us download and copy the same song again.
  */
-function transition(item: QueueItem, to: QueueStatus, patch: Partial<Omit<QueueItem, 'status'>> = {}): boolean {
+function transition(item: QueueItem, to: QueueStatus, patch: Partial<Omit<QueueItem, 'status'>> = {}): void {
   if (item.status !== to && !TRANSITIONS[item.status].includes(to)) {
     console.error(`[queue] illegal transition ${item.status} → ${to} for "${item.title}"`);
-    return false;
+    return;
   }
   Object.assign(item, patch, { status: to });
   notify(to === 'complete');
-  return true;
 }
 
-const lastProgressSent = new Map<string, number>();
 /** Progress within the current status: light message, no disk write. */
 function progress(item: QueueItem, pct: number, note?: string): void {
   item.progress = Math.round(pct);
@@ -170,6 +210,20 @@ function progress(item: QueueItem, pct: number, note?: string): void {
 
 const isLive = (item: QueueItem) => queue.includes(item);
 
+/** Start a failed/cancelled item over: copy again if its MP3 is still staged, else download again. */
+function restart(item: QueueItem): void {
+  forget(item.id);
+  transition(item, findStagedFile(item.id) ? 'waiting-usb' : 'pending', { progress: 0, error: undefined, errorDetail: undefined, incident: undefined });
+}
+
+/** Take an item out of the queue for good, with its local files. */
+function drop(index: number): void {
+  const [item] = queue.splice(index, 1);
+  if (!item) return;
+  cleanupItemFiles(item.id);
+  forget(item.id);
+}
+
 // --------------------------------------------------------------------------
 // Public API
 // --------------------------------------------------------------------------
@@ -180,24 +234,18 @@ export function getQueueItemDetail(id: string): string {
   return queue.find(i => i.id === id)?.errorDetail ?? '';
 }
 
-/** Retry every failed song (and cancelled ones the user wants back) in one go. */
+/** Retry every failed song in one go. */
 export function retryAllFailed(): number {
-  let n = 0;
-  for (const i of queue) {
-    if (i.status !== 'error') continue;
-    attempts.delete(i.id);
-    toolFailures.delete(i.id);
-    Object.assign(i, { status: findStagedFile(i.id) ? 'waiting-usb' : 'pending', progress: 0, error: undefined, errorDetail: undefined, incident: undefined });
-    n++;
-  }
-  if (n) { notify(); kick(); }
-  return n;
+  const failed = queue.filter(i => i.status === 'error');
+  batch(() => { for (const i of failed) restart(i); });
+  if (failed.length) kick();
+  return failed.length;
 }
 
-/** Cancel everything not yet started or waiting for the stick (in-flight work finishes or is cancelled too). */
+/** Cancel everything not yet started or waiting for the stick. Songs being downloaded or copied carry on. */
 export function cancelAllWaiting(): number {
   const ids = queue.filter(i => i.status === 'pending' || i.status === 'waiting-usb').map(i => i.id);
-  for (const id of ids) cancelQueueItem(id);
+  batch(() => { for (const id of ids) cancelQueueItem(id); });
   return ids.length;
 }
 
@@ -205,15 +253,15 @@ export interface NewItem { url: string; title: string; thumbnail?: string; repla
 
 export function addToQueue(items: NewItem[]): { added: number; skipped: number } {
   let added = 0, skipped = 0;
-  const activeKeys = new Set(queue.filter(i => ACTIVE.includes(i.status)).map(i => videoKey(i.youtubeUrl)));
+  const active = new Map(queue.filter(isActive).map(i => [videoKey(i.youtubeUrl), i] as const));
   for (const it of items) {
-    const key = videoKey(it.url);
     if (!it.url) { skipped++; continue; }
-    if (activeKeys.has(key)) {
+    const key = videoKey(it.url);
+    const existing = active.get(key);
+    if (existing) {
       // Already queued. A repair replacement still has to replace its damaged
       // file, so attach that target to the queued item instead of dropping it.
-      const existing = queue.find(i => ACTIVE.includes(i.status) && videoKey(i.youtubeUrl) === key);
-      if (existing && it.replaceRelPath && !existing.replaceRelPath && existing.status !== 'copying') {
+      if (it.replaceRelPath && !existing.replaceRelPath && existing.status !== 'copying') {
         existing.replaceRelPath = it.replaceRelPath;
         existing.replaceDriveId = it.replaceDriveId;
         added++;
@@ -222,13 +270,14 @@ export function addToQueue(items: NewItem[]): { added: number; skipped: number }
       }
       continue;
     }
-    activeKeys.add(key);
-    queue.push({
+    const item: QueueItem = {
       // Tidy names everywhere (queue, file on the stick, History, car display).
       id: crypto.randomUUID(), youtubeUrl: it.url, title: cleanTitle(it.title || 'Untitled'),
       thumbnail: it.thumbnail, replaceRelPath: it.replaceRelPath, replaceDriveId: it.replaceDriveId,
       status: 'pending', progress: 0, addedAt: Date.now(),
-    });
+    };
+    queue.push(item);
+    active.set(key, item);
     added++;
   }
   if (added) { notify(); kick(); }
@@ -237,7 +286,7 @@ export function addToQueue(items: NewItem[]): { added: number; skipped: number }
 
 export function cancelQueueItem(id: string): void {
   const item = queue.find(i => i.id === id);
-  if (!item || !ACTIVE.includes(item.status)) return;
+  if (!item || !isActive(item)) return;
   const ctrl = controllers.get(id);
   ctrl?.abort(); // the worker cleans up its own files
   // A copy decides its own outcome: cancelled if it stopped before the final
@@ -250,24 +299,22 @@ export function cancelQueueItem(id: string): void {
 export function retryQueueItem(id: string): void {
   const item = queue.find(i => i.id === id);
   if (!item || (item.status !== 'error' && item.status !== 'cancelled')) return;
-  attempts.delete(id);
-  transition(item, findStagedFile(id) ? 'waiting-usb' : 'pending', { progress: 0, error: undefined, errorDetail: undefined, incident: undefined });
+  restart(item);
   kick();
 }
 
 export function removeQueueItem(id: string): void {
   const item = queue.find(i => i.id === id);
   if (!item) return;
-  if (ACTIVE.includes(item.status)) cancelQueueItem(id);
-  cleanupItemFiles(id);
-  queue.splice(queue.indexOf(item), 1);
-  notify();
+  batch(() => {
+    if (isActive(item)) cancelQueueItem(id);
+    drop(queue.indexOf(item));
+    notify();
+  });
 }
 
 export function clearFinished(): void {
-  for (let i = queue.length - 1; i >= 0; i--) {
-    if (!ACTIVE.includes(queue[i]!.status)) { cleanupItemFiles(queue[i]!.id); queue.splice(i, 1); }
-  }
+  for (let i = queue.length - 1; i >= 0; i--) if (!isActive(queue[i]!)) drop(i);
   notify();
 }
 
@@ -277,17 +324,26 @@ export function kick(): void {
   void runCopies();
 }
 
-/** Free space increased: let "USB full" items try again. */
-/** The stick changed (attached, space freed, write-protection off…): let parked items try again. */
-export function retryWaitingForSpace(): void {
-  let changed = false;
-  for (const i of queue) if (i.status === 'waiting-usb' && i.error) { i.error = undefined; changed = true; }
-  if (changed) notify(); // one notification for the whole batch
+/**
+ * The stick changed (attached, space freed, write-protection off…): let
+ * songs parked with a note ("USB full", "write-protected") try again.
+ */
+export function retryParked(): void {
+  batch(() => {
+    for (const i of queue) if (i.status === 'waiting-usb' && i.error) { i.error = undefined; notify(); }
+  });
   void runCopies();
 }
 
+/**
+ * App shutdown/update: stop everything and start nothing new. Interrupted
+ * downloads resume at the next launch (see the recovery above).
+ */
 export function stopAll(): void {
+  stopped = true;
   for (const c of controllers.values()) c.abort();
+  for (const t of timers.values()) clearTimeout(t);
+  timers.clear();
   store.flush();
 }
 
@@ -298,11 +354,10 @@ export function stopAll(): void {
 let downloadRunning = false;
 
 let offlineUntil = 0;
-let offlineDelay = 30_000;
-let offlineTimer: ReturnType<typeof setTimeout> | null = null;
+const offlineBackoff = new Backoff(30_000, 5 * 60_000);
 
 async function runDownloads(): Promise<void> {
-  if (downloadRunning || !deps) return;
+  if (downloadRunning || !deps || stopped) return;
   if (Date.now() < offlineUntil) return; // paused after network failures; timer resumes us
   downloadRunning = true;
   try {
@@ -311,7 +366,7 @@ async function runDownloads(): Promise<void> {
     await ensureFreshYtdlp();             // diligent: never start a batch on a stale yt-dlp
 
     for (let item = nextPending(); item; item = nextPending()) {
-      if (!getToolsStatus().ready) break;
+      if (stopped || !getToolsStatus().ready) break;
       const outcome = await downloadOne(item);
       if (outcome === 'stop') break;
     }
@@ -326,16 +381,15 @@ async function runDownloads(): Promise<void> {
  * and immediately when the UI reports the connection is back (`resumeNow`).
  */
 function pauseForNetwork(): void {
-  offlineUntil = Date.now() + offlineDelay;
-  if (offlineTimer) clearTimeout(offlineTimer);
-  offlineTimer = setTimeout(() => { offlineTimer = null; void runDownloads(); }, offlineDelay);
-  offlineDelay = Math.min(offlineDelay * 2, 5 * 60_000);
+  const delay = offlineBackoff.next();
+  offlineUntil = Date.now() + delay;
+  later('network', delay, () => void runDownloads());
 }
 
 /** The connection is back (or the user pressed retry): resume downloads now. */
 export function resumeNow(): void {
   offlineUntil = 0;
-  offlineDelay = 30_000;
+  offlineBackoff.reset();
   kick();
 }
 
@@ -355,6 +409,7 @@ async function downloadOne(item: QueueItem): Promise<'next' | 'stop'> {
       },
     });
     if (ctrl.signal.aborted || !isLive(item)) return 'next';
+    offlineBackoff.reset(); // the connection works: a later outage starts at the short pause again
     transition(item, 'waiting-usb', { progress: 0 });
     void runCopies();
     return 'next';
@@ -365,8 +420,6 @@ async function downloadOne(item: QueueItem): Promise<'next' | 'stop'> {
     controllers.delete(item.id);
   }
 }
-
-const toolFailures = new Map<string, number>();
 
 async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 'stop'> {
   // Still ours to decide? (It may have been cancelled/removed while we waited.)
@@ -384,7 +437,9 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
       return 'next';
     }
     transition(item, 'pending', { progress: 0 });
-    void (n === 2 ? ensureTool('ffmpeg', { force: true }).then(() => runToolMaintenance()) : runToolMaintenance());
+    // Wake the worker afterwards: a repair that leaves the tools "ready"
+    // throughout (an update, not an install) would otherwise never kick it.
+    void (n === 2 ? ensureTool('ffmpeg', { force: true }).then(() => runToolMaintenance()) : runToolMaintenance()).then(kick);
     return 'stop';
   }
 
@@ -394,7 +449,7 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
 
   // Self-heal: YouTube changed → update yt-dlp right now and retry once.
   // Never for problems with the video itself (private, age-restricted…) or network.
-  if (n === 1 && !isCode(err, 'video') && !isCode(err, 'network') && (await healAfterFailure(detail))) {
+  if (n === 1 && !isCode(err, 'video', 'network') && (await healAfterFailure(detail))) {
     if (!stillMine()) return 'next';
     console.log(`[queue] yt-dlp updated after a failure — retrying "${item.title}"`);
     transition(item, 'pending', { progress: 0 });
@@ -408,9 +463,8 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
     pauseForNetwork();
     return 'stop';
   }
-  const shown = userMessage(err, 'download');
-  const incident = recordIncident('D', err, { song: item.title, url: item.youtubeUrl, attempt: n }, shown);
-  transition(item, 'error', { progress: 0, error: shown, errorDetail: detail.slice(-4000), incident });
+  const { error, incident } = reportProblem('D', err, 'download', { song: item.title, url: item.youtubeUrl, attempt: n });
+  transition(item, 'error', { progress: 0, error, errorDetail: detail.slice(-4000), incident });
   return 'next';
 }
 
@@ -422,10 +476,10 @@ let copyRunning = false;
 let copiedThisRun = 0;
 
 async function runCopies(): Promise<void> {
-  if (copyRunning || !deps) return;
+  if (copyRunning || !deps || stopped) return;
   copyRunning = true;
   try {
-    while (deps.usb.writableDrive()) {
+    while (!stopped && deps.usb.writableDrive()) {
       const item = queue.find(i => i.status === 'waiting-usb' && !i.error);
       if (!item) break;
       const before = item.status;
@@ -451,7 +505,7 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
   try {
     const filename = await usb.withUsb('copy', async (drive, removed) => {
       // It may have been cancelled/removed while we waited for the lock.
-      if (!isLive(item) || item.status !== 'waiting-usb' || ctrl.signal.aborted) throw new AppError('cancelled', 'Cancelled.');
+      if (!isLive(item) || item.status !== 'waiting-usb' || ctrl.signal.aborted) throw cancelledError();
       transition(item, 'copying', { progress: 0 });
       const both = AbortSignal.any([ctrl.signal, removed]);
       // A repair replacement only applies to the stick it was found on.
@@ -486,11 +540,11 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
     // A write error right as the stick is pulled out: removal shows up in
     // detection a moment later. Check before blaming the song.
     const gone = !(await detectDrives())?.some(d => d.id === usb.writableDrive()?.id);
-    if (gone || isCode(err, 'usb-absent') || isCode(err, 'usb-busy') || isCode(err, 'usb-unreadable')) {
+    if (gone || isCode(err, 'usb-absent', 'usb-busy', 'usb-unreadable')) {
       // Not this song's fault — wait for the stick. We're kicked on attach;
       // also re-check shortly in case the "removal" was a hiccup.
       if (item.status === 'copying') transition(item, 'waiting-usb', { progress: 0 });
-      setTimeout(() => void runCopies(), 5000);
+      later('copy', 5000, () => void runCopies());
       return 'stop';
     }
     if (isCode(err, 'usb-readonly')) {
@@ -498,19 +552,19 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
       transition(item, 'waiting-usb', { progress: 0, error: err.message });
       return 'stop';
     }
-    const shown = userMessage(err, 'copy to USB');
-    const d = deps!.usb.writableDrive();
-    const incident = recordIncident('C', err, { song: item.title, fs: d?.fsType, free: d?.freeBytes, replace: item.replaceRelPath }, shown);
-    transition(item, 'error', { progress: 0, error: shown, errorDetail: err instanceof AppError ? err.detail : String(err), incident });
+    const d = usb.writableDrive();
+    const { error, incident } = reportProblem('C', err, 'copy to USB', { song: item.title, fs: d?.fsType, free: d?.freeBytes, replace: item.replaceRelPath });
+    transition(item, 'error', { progress: 0, error, errorDetail: err instanceof AppError ? err.detail : String(err), incident });
     return 'next';
   } finally {
     controllers.delete(item.id);
   }
 }
 
+/** A finished song stays visible for a few seconds, then leaves the list. */
 function scheduleAutoRemove(id: string): void {
-  setTimeout(() => {
+  later(`remove:${id}`, 6000, () => {
     const idx = queue.findIndex(i => i.id === id);
-    if (idx !== -1 && queue[idx]!.status === 'complete') { queue.splice(idx, 1); notify(); }
-  }, 6000);
+    if (idx !== -1 && queue[idx]!.status === 'complete') { drop(idx); notify(); }
+  });
 }

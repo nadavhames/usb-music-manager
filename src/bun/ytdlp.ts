@@ -16,7 +16,8 @@ import type { YoutubeSearchResult } from '../shared/types';
 import { CACHE_DIR, STAGING_DIR, WORK_DIR, ensureDir } from './paths';
 import { acquireTools, type ToolPaths } from './tools';
 import { runProcess, lastMeaningfulLine } from './proc';
-import { AppError, type ErrorCode, type ErrorReason } from './errors';
+import { AppError, cancelledError, isCode, type ErrorCode, type ErrorReason } from './errors';
+import { assertSafeUrl, interpretLink, isUrl, youtubeId } from './links';
 
 /** Flags shared by every invocation. */
 function baseArgs(t: ToolPaths): string[] {
@@ -38,18 +39,6 @@ async function withTools<T>(fn: (t: ToolPaths) => Promise<T>): Promise<T> {
   const t = acquireTools();
   if (!t) throw notReady();
   try { return await fn(t); } finally { t.release(); }
-}
-
-/**
- * Only plain http(s) links are ever handed to yt-dlp, and always after `--`
- * so nothing can be interpreted as a command-line option.
- */
-export function assertSafeUrl(url: string): string {
-  const u = url.trim();
-  let parsed: URL;
-  try { parsed = new URL(u); } catch { throw new AppError('video', 'That doesn’t look like a valid link.'); }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new AppError('video', 'Only web links (https://…) are supported.');
-  return parsed.toString();
 }
 
 // --------------------------------------------------------------------------
@@ -80,9 +69,6 @@ export function classifyFailure(rawStderr: string, fallback = 'Download failed.'
   return new AppError('video', line || fallback, stderr);
 }
 
-/** Back-compat helper for tests: just the message. */
-export const friendlyError = (stderr: string) => classifyFailure(stderr).message;
-
 // --------------------------------------------------------------------------
 // Search
 // --------------------------------------------------------------------------
@@ -90,41 +76,12 @@ export const friendlyError = (stderr: string) => classifyFailure(stderr).message
 const YT_ID = /^[A-Za-z0-9_-]{11}$/;
 let searchAbort: AbortController | null = null;
 
-export function isUrl(q: string): boolean {
-  return /^https?:\/\//i.test(q.trim()) || /^(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(q.trim());
-}
-
-
-/**
- * Search YouTube, or — if the query is a link — list that video/playlist.
- * Starting a new search kills the previous yt-dlp process (saves CPU on
- * slow machines when the user types a new query quickly).
- */
 export interface SearchOutcome {
   results: YoutubeSearchResult[];
   isLink: boolean;
   isPlaylist: boolean;
   /** For a single-video link that is also part of a playlist: the playlist. */
   playlistUrl?: string;
-}
-
-/** Work out what a pasted link points at. Exported for tests. */
-export function interpretLink(raw: string): { target: string; isPlaylist: boolean; playlistUrl?: string } {
-  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-  const u = new URL(assertSafeUrl(withScheme));
-  const list = u.searchParams.get('list');
-  const hasVideo = u.searchParams.has('v') || /^\/(shorts|embed|live)\//.test(u.pathname) || /(^|\.)youtu\.be$/i.test(u.hostname);
-  // A channel link lists its tabs ("Videos", "Shorts"…), not videos: ask for the videos.
-  if (/^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)\/?$/.test(u.pathname)) {
-    u.pathname = u.pathname.replace(/\/?$/, '/videos');
-    return { target: u.toString(), isPlaylist: true };
-  }
-  if (list && hasVideo) {
-    // Same behaviour for watch?v=X&list=Y and youtu.be/X?list=Y: the one video,
-    // with the whole playlist offered separately.
-    return { target: u.toString(), isPlaylist: false, playlistUrl: `https://www.youtube.com/playlist?list=${encodeURIComponent(list)}` };
-  }
-  return { target: u.toString(), isPlaylist: !!list || !hasVideo };
 }
 
 /**
@@ -140,7 +97,7 @@ export async function searchYoutube(query: string, count = 12): Promise<SearchOu
   const q = query.trim().slice(0, 300);
   const isLink = isUrl(q);
   const link = isLink ? interpretLink(q) : null;
-  const n = Math.max(1, Math.min(60, Math.round(count)));
+  const n = Number.isFinite(count) ? Math.max(1, Math.min(60, Math.round(count))) : 12;
   const target = link ? link.target : `ytsearch${n}:${q}`;
 
   try {
@@ -148,7 +105,7 @@ export async function searchYoutube(query: string, count = 12): Promise<SearchOu
       const args = [...baseArgs(t), '--dump-json', '--flat-playlist', '--skip-download'];
       if (link) args.push(link.isPlaylist ? '--yes-playlist' : '--no-playlist', '--playlist-end', '200');
       const res = await runProcess([t.ytdlp, ...args, '--', target], { signal: ctrl.signal, timeoutMs: 90_000 });
-      if (ctrl.signal.aborted) throw new AppError('cancelled', 'Search cancelled.');
+      if (ctrl.signal.aborted) throw cancelledError('Search cancelled.');
       if (res.code !== 0 && !res.stdout.trim()) throw classifyFailure(res.stderrTail, 'Search failed.');
       const results = res.stdout.split('\n').map(parseResult).filter((r): r is YoutubeSearchResult => r !== null);
       return { results, isLink, isPlaylist: !!link?.isPlaylist, playlistUrl: link?.playlistUrl };
@@ -204,13 +161,15 @@ export function formatDuration(seconds: number | undefined): string {
 //    download skips a second full YouTube extraction (`--load-info-json`) —
 //    that's several seconds of CPU per song on a slow PC;
 //  - keeps the stream URL + the HTTP headers yt-dlp negotiated. The webview
-//    always plays previews THROUGH our local server (index.ts proxyPreview):
+//    always plays previews THROUGH our local server (fileServer.ts proxyPreview):
 //    YouTube stream URLs from the clients yt-dlp uses often only work with
 //    those exact headers, which a webview can't send. The proxy passes Range
 //    through (seeking works), stores nothing, and costs ~16 KB/s of copying.
 // --------------------------------------------------------------------------
 
 export interface PreviewInfo {
+  /** Cache key; the file server serves the stream at `preview/<key>`. */
+  key: string;
   mediaUrl: string;
   headers: Record<string, string>;
   infoPath: string;
@@ -222,14 +181,15 @@ export interface PreviewInfo {
 // already playing for up to 5 h so a long preview never dies mid-song.
 const REUSE_TTL = 30 * 60_000;
 const STREAM_TTL = 5 * 60 * 60_000;
-const previewCache = new Map<string, PreviewInfo>(); // key: videoKey
+const previewCache = new Map<string, PreviewInfo>(); // key: previewKey
 let previewAbort: AbortController | null = null;
 
-export function previewKey(url: string): string {
-  return url.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/)?.[1] ?? Bun.hash(url).toString(36);
+/** Safe as a file name and a URL path segment: the video id, else a hash of the URL. */
+function previewKey(url: string): string {
+  return youtubeId(url) ?? Bun.hash(url).toString(36);
 }
 
-export function getCachedPreview(youtubeUrl: string): PreviewInfo | null {
+function getCachedPreview(youtubeUrl: string): PreviewInfo | null {
   const hit = previewCache.get(previewKey(youtubeUrl));
   return hit && Date.now() - hit.at < REUSE_TTL ? hit : null;
 }
@@ -248,15 +208,22 @@ export async function getPreview(youtubeUrl: string): Promise<PreviewInfo> {
   previewAbort?.abort();
   const ctrl = new AbortController();
   previewAbort = ctrl;
+  try {
+    return await extractPreview(url, ctrl.signal);
+  } finally {
+    if (previewAbort === ctrl) previewAbort = null;
+  }
+}
 
-  return withTools(async t => {
+async function extractPreview(url: string, signal: AbortSignal): Promise<PreviewInfo> {
+  return await withTools(async t => {
     // Without the JS runtime YouTube's audio formats are often missing.
     if (!t.node) throw new AppError('tools-not-ready', 'Previews work once first-time setup finishes (a minute or two).');
     const res = await runProcess(
       [t.ytdlp, ...baseArgs(t), '--no-playlist', '-j', '-f', '140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/best[protocol=https]', '--', url],
-      { signal: ctrl.signal, timeoutMs: 60_000 },
+      { signal, timeoutMs: 60_000 },
     );
-    if (ctrl.signal.aborted) throw new AppError('cancelled', 'Preview cancelled.');
+    if (signal.aborted) throw cancelledError('Preview cancelled.');
     if (res.code !== 0 || !res.stdout.trim()) throw classifyFailure(res.stderrTail, 'Preview unavailable.');
 
     let info: Record<string, unknown>;
@@ -273,10 +240,11 @@ export async function getPreview(youtubeUrl: string): Promise<PreviewInfo> {
     const headers = Object.fromEntries(Object.entries((info['http_headers'] ?? fmt['http_headers'] ?? {}) as Record<string, unknown>)
       .filter(([, v]) => typeof v === 'string')) as Record<string, string>;
 
-    const infoPath = join(ensureDir(join(CACHE_DIR, 'info')), `${previewKey(url)}.json`);
+    const key = previewKey(url);
+    const infoPath = join(ensureDir(join(CACHE_DIR, 'info')), `${key}.json`);
     await Bun.write(infoPath, res.stdout.trim().split('\n')[0]!);
-    const entry: PreviewInfo = { mediaUrl, headers, infoPath, at: Date.now() };
-    previewCache.set(previewKey(url), entry);
+    const entry: PreviewInfo = { key, mediaUrl, headers, infoPath, at: Date.now() };
+    previewCache.set(key, entry);
     pruneInfoCache();
     return entry;
   });
@@ -292,7 +260,6 @@ function pruneInfoCache(): void {
   }
 }
 
-
 // --------------------------------------------------------------------------
 // Download → local staging
 // --------------------------------------------------------------------------
@@ -304,8 +271,8 @@ export interface DownloadOptions {
   onProgress: (stage: 'downloading' | 'converting', pct: number, note?: string) => void;
 }
 
-export function stagingDirFor(id: string): string { return join(STAGING_DIR, id); }
-export function workDirFor(id: string): string { return join(WORK_DIR, id); }
+const stagingDirFor = (id: string) => join(STAGING_DIR, id);
+const workDirFor = (id: string) => join(WORK_DIR, id);
 
 export function findStagedFile(id: string): string | null {
   try {
@@ -351,9 +318,9 @@ export async function downloadToStaging(opts: DownloadOptions): Promise<string> 
     try {
       return await runDownload(opts, ['--load-info-json', cached.infoPath]);
     } catch (e) {
-      if (opts.signal.aborted || (e instanceof AppError && e.code === 'tools-not-ready')) throw e;
+      if (opts.signal.aborted || isCode(e, 'tools-not-ready')) throw e;
       console.warn('[ytdlp] cached info failed, re-extracting:', e instanceof Error ? e.message : e);
-      previewCache.delete(previewKey(url));
+      previewCache.delete(cached.key);
     }
   }
   return runDownload(opts, ['--', url]);
@@ -361,12 +328,11 @@ export async function downloadToStaging(opts: DownloadOptions): Promise<string> 
 
 async function runDownload(opts: DownloadOptions, source: string[]): Promise<string> {
   const { id, signal, onProgress } = opts;
-  cleanupItemFiles(id);
-  const out = ensureDir(stagingDirFor(id));
-  const work = ensureDir(workDirFor(id));
-
-  return withTools(async t => {
+  return await withTools(async t => {
     if (!t.ffmpegDir || !t.node) throw notReady();
+    cleanupItemFiles(id);
+    const out = ensureDir(stagingDirFor(id));
+    const work = ensureDir(workDirFor(id));
     let stage: 'downloading' | 'converting' = 'downloading';
     let finalPath = '';
 
@@ -383,40 +349,42 @@ async function runDownload(opts: DownloadOptions, source: string[]): Promise<str
       }
     }
 
-    const res = await runProcess([
-      t.ytdlp, ...baseArgs(t),
-      '--no-playlist', '--playlist-items', '1', // one song, even if handed a playlist URL
-      '-f', 'bestaudio/best',
-      '-x', '--audio-format', 'mp3', '--audio-quality', '0',
-      '--embed-thumbnail', '--convert-thumbnails', 'jpg',
-      '--embed-metadata',
-      '--no-mtime',
-      '--retries', '10', '--fragment-retries', '10',
-      '-P', `home:${out}`, '-P', `temp:${work}`,
-      '-o', 'audio.%(ext)s',
-      '--newline', '--progress',
-      '--progress-template', 'download:UMMPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
-      '--print', 'after_move:UMMFILE %(filepath)s',
-      ...source,
-    ], {
-      signal,
-      // Converting long videos on a slow CPU prints nothing for a while.
-      idleTimeoutMs: 15 * 60_000,
-      // With --print, yt-dlp sends progress to stderr — parse both streams.
-      onStderrLine: onLine,
-      onStdoutLine: onLine,
-    });
+    try {
+      const res = await runProcess([
+        t.ytdlp, ...baseArgs(t),
+        '--no-playlist', '--playlist-items', '1', // one song, even if handed a playlist URL
+        '-f', 'bestaudio/best',
+        '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+        '--embed-thumbnail', '--convert-thumbnails', 'jpg',
+        '--embed-metadata',
+        '--no-mtime',
+        '--retries', '10', '--fragment-retries', '10',
+        '-P', `home:${out}`, '-P', `temp:${work}`,
+        '-o', 'audio.%(ext)s',
+        '--newline', '--progress',
+        '--progress-template', 'download:UMMPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
+        '--print', 'after_move:UMMFILE %(filepath)s',
+        ...source,
+      ], {
+        signal,
+        // Converting long videos on a slow CPU prints nothing for a while.
+        idleTimeoutMs: 15 * 60_000,
+        // With --print, yt-dlp sends progress to stderr — parse both streams.
+        onStderrLine: onLine,
+        onStdoutLine: onLine,
+      });
 
-    try { rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* swept later */ }
-    if (signal.aborted) { cleanupItemFiles(id); throw new AppError('cancelled', 'Cancelled.'); }
-    if (res.killed) {
+      try { rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* swept later */ }
+      if (signal.aborted) throw cancelledError();
       // Our idle timeout fired: nothing arrived for a long time (connection dropped, PC slept).
-      cleanupItemFiles(id);
-      throw new AppError('network', 'The download stalled — waiting for the internet connection.', res.stderrTail, 'stalled');
+      if (res.killed) throw new AppError('network', 'The download stalled — waiting for the internet connection.', res.stderrTail, 'stalled');
+      if (res.code !== 0) throw classifyFailure(res.stderrTail);
+      const mp3 = (finalPath.toLowerCase().endsWith('.mp3') ? finalPath : null) ?? findStagedFile(id);
+      if (!mp3) throw new AppError('internal', 'Conversion to MP3 failed.', res.stderrTail);
+      return mp3;
+    } catch (e) {
+      cleanupItemFiles(id); // nothing half-done stays in staging
+      throw e;
     }
-    if (res.code !== 0) { cleanupItemFiles(id); throw classifyFailure(res.stderrTail); }
-    const mp3 = (finalPath.toLowerCase().endsWith('.mp3') ? finalPath : null) ?? findStagedFile(id);
-    if (!mp3) { cleanupItemFiles(id); throw new AppError('internal', 'Conversion to MP3 failed.', res.stderrTail); }
-    return mp3;
   });
 }

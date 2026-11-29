@@ -7,8 +7,9 @@
  *     permission prompt. Lost data chains become FOUND.000\*.CHK files.
  *  2. Remove leftovers (partial downloads, intermediates, stray thumbnails).
  *  3. Recover song fragments from FOUND.000\*.CHK back into real .mp3 files.
- *  4. Delete songs that are damaged beyond use — but only ones we can
- *     re-download from History — and queue them for re-download.
+ *  4. Queue fresh downloads of damaged songs that are in History; each one
+ *     replaces its damaged file only once it is safely on the stick.
+ *  Nothing here ever deletes audio.
  *  Last resort (separate, explicit user action): format + restore everything
  *  from History.
  */
@@ -17,8 +18,9 @@ import { rename, unlink, readdir, rmdir } from 'fs/promises';
 import { readFileSync } from 'fs';
 import { join, basename } from 'path';
 import type { RepairResult, UsbHealth } from '../shared/types';
-import { IS_WIN, LOCAL_DIR, ensureDir } from './paths';
-import { runProcess } from './proc';
+import { IS_WIN, LOG_DIR, ensureDir } from './paths';
+import { runPowerShell, runProcess } from './proc';
+import { AppError } from './errors';
 import type { DriveInternal } from './usb';
 import { uniqueTarget } from './usbWriter';
 
@@ -27,6 +29,9 @@ import { uniqueTarget } from './usbWriter';
 // --------------------------------------------------------------------------
 
 interface ElevatedResult { code: number; cancelled: boolean; log: string }
+
+/** Win32 ERROR_CANCELLED: what the launcher exits with when the UAC prompt is declined. */
+const ERROR_CANCELLED = 1223;
 
 const encode = (script: string) => Buffer.from(script, 'utf16le').toString('base64');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
@@ -37,7 +42,7 @@ const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
  * quoting problem with paths containing spaces or non-ASCII user names.
  */
 async function runElevatedPs(inner: string, timeoutMs: number): Promise<ElevatedResult> {
-  const log = join(ensureDir(join(LOCAL_DIR, 'logs')), `elevated-${Date.now()}.log`);
+  const log = join(ensureDir(LOG_DIR), `elevated-${Date.now()}.log`);
   // umm_exit defaults to FAILURE: a script that dies early must never read as success.
   const innerScript = `$global:umm_exit = 1; $ErrorActionPreference='Stop'; ` +
     `& { try { ${inner} } catch { Write-Output ('ERROR: ' + $_.Exception.Message); $global:umm_exit = 1 } } *>&1 | ` +
@@ -45,13 +50,25 @@ async function runElevatedPs(inner: string, timeoutMs: number): Promise<Elevated
   const outer =
     `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -Wait ` +
     `-ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encode(innerScript)}'; exit $p.ExitCode } ` +
-    `catch { Write-Output $_.Exception.Message; exit 1223 }`;
-  const res = await runProcess(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', outer], { timeoutMs, boost: false });
+    `catch { Write-Output $_.Exception.Message; exit ${ERROR_CANCELLED} }`;
+  const res = await runPowerShell(outer, timeoutMs);
   let text = '';
   try { text = readFileSync(log, 'utf-8'); } catch { /* not written */ }
-  const cancelled = res.code === 1223 || /canceled by the user|cancelled by the user/i.test(res.stdout + res.stderrTail);
+  const cancelled = res.code === ERROR_CANCELLED || /canceled by the user|cancelled by the user/i.test(res.stdout + res.stderrTail);
   return { code: res.code, cancelled, log: text || res.stdout || res.stderrTail };
 }
+
+/** Linux: run a root tool (via pkexec) on the unmounted device, then mount it again whatever happened. */
+async function whileUnmounted(device: string, cmd: string[], timeoutMs: number) {
+  await runProcess(['udisksctl', 'unmount', '-b', device], { timeoutMs: 30_000 });
+  try {
+    return await runProcess(['pkexec', ...cmd], { timeoutMs });
+  } finally {
+    await runProcess(['udisksctl', 'mount', '-b', device], { timeoutMs: 30_000 }).catch(() => {});
+  }
+}
+/** pkexec: 126 = the password prompt was dismissed, 127 = not authorised (or pkexec itself failed). */
+const pkexecDeclined = (code: number) => code === 126 || code === 127;
 
 async function fileSystemRepair(drive: DriveInternal): Promise<{ ok: boolean; cancelled: boolean; detail: string }> {
   if (IS_WIN) {
@@ -68,10 +85,8 @@ async function fileSystemRepair(drive: DriveInternal): Promise<{ ok: boolean; ca
     return { ok: r.code >= 0 && r.code <= 2 && !unsupported, cancelled: false, detail: r.log };
   }
   if (!drive.device) return { ok: false, cancelled: false, detail: 'Unknown device' };
-  await runProcess(['udisksctl', 'unmount', '-b', drive.device], { timeoutMs: 30_000 });
-  const r = await runProcess(['pkexec', 'fsck', '-a', drive.device], { timeoutMs: 45 * 60_000 });
-  await runProcess(['udisksctl', 'mount', '-b', drive.device], { timeoutMs: 30_000 });
-  if (r.code === 126 || r.code === 127) return { ok: false, cancelled: true, detail: r.stderrTail };
+  const r = await whileUnmounted(drive.device, ['fsck', '-a', drive.device], 45 * 60_000);
+  if (pkexecDeclined(r.code)) return { ok: false, cancelled: true, detail: r.stderrTail };
   // fsck: 0 ok, 1 errors corrected
   return { ok: r.code <= 1, cancelled: false, detail: r.stdout + r.stderrTail };
 }
@@ -105,7 +120,7 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
     }
     const after = await deps.redetect();
     if (after.state === 'absent') {
-      return { success: false, summary: 'The USB was unplugged during the repair. Plug it back in — the app will check it again.' };
+      throw new AppError('usb-absent', 'The USB was unplugged during the repair. Plug it back in — the app will check it again.');
     }
     if (after.state === 'unreadable') {
       return {
@@ -192,8 +207,6 @@ export async function formatUsb(drive: DriveInternal, label: string): Promise<{ 
     return { ok: r.code === 0 && !r.cancelled, cancelled: r.cancelled, detail: r.log };
   }
   if (!drive.device) return { ok: false, cancelled: false, detail: 'Unknown device' };
-  await runProcess(['udisksctl', 'unmount', '-b', drive.device], { timeoutMs: 30_000 });
-  const r = await runProcess(['pkexec', 'mkfs.vfat', '-F', '32', '-n', safeLabel, drive.device], { timeoutMs: 30 * 60_000 });
-  await runProcess(['udisksctl', 'mount', '-b', drive.device], { timeoutMs: 30_000 });
-  return { ok: r.code === 0, cancelled: r.code === 126 || r.code === 127, detail: r.stderrTail };
+  const r = await whileUnmounted(drive.device, ['mkfs.vfat', '-F', '32', '-n', safeLabel, drive.device], 30 * 60_000);
+  return { ok: r.code === 0, cancelled: pkexecDeclined(r.code), detail: r.stderrTail };
 }

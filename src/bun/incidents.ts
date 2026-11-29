@@ -17,10 +17,10 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { release, userInfo } from 'os';
-import { DATA_DIR } from './paths';
+import { DATA_DIR, HOME_DIR } from './paths';
 import { JsonStore, isObj, str } from './store';
-import { AppError, type ErrorCode, type ErrorReason } from './errors';
-import { LOG_DIR, flushLog } from './log';
+import { AppError, isCode, userMessage, type ErrorCode, type ErrorReason } from './errors';
+import { LOG_FILE, flushLog } from './log';
 import type { QueueItem, ToolsStatus, UsbStatus } from '../shared/types';
 
 export type Area =
@@ -83,12 +83,14 @@ export function scenarioCode(area: Area, err: unknown): string {
   return `${area}${(err.reason && REASON[err.reason]) ?? KIND[err.code] ?? UNEXPECTED}`;
 }
 
+export type IncidentContext = Record<string, string | number | undefined>;
+
 /**
  * Record a failure the user is about to see. Returns the code to show.
  * Cancellations are not problems and get no code.
  */
-export function recordIncident(area: Area, err: unknown, context: Record<string, string | number | undefined> = {}, shownMessage?: string): string | undefined {
-  if (err instanceof AppError && err.code === 'cancelled') return undefined;
+export function recordIncident(area: Area, err: unknown, context: IncidentContext = {}, shownMessage?: string): string | undefined {
+  if (isCode(err, 'cancelled')) return undefined;
   const code = `${scenarioCode(area, err)}-${suffix()}`;
   const message = shownMessage ?? (err instanceof Error ? err.message : String(err));
   const detail = err instanceof AppError ? err.detail : err instanceof Error ? err.stack : undefined;
@@ -102,6 +104,15 @@ export function recordIncident(area: Area, err: unknown, context: Record<string,
   console.error(`[incident ${code}] ${incident.kind}${incident.reason ? '/' + incident.reason : ''}: ${message} ${JSON.stringify(ctx)}${detail ? `\n  detail: ${detail.slice(-1500).replace(/\n/g, '\n  ')}` : ''}`);
   store.update(list => { list.unshift(incident); list.length = Math.min(list.length, 50); });
   return code;
+}
+
+/**
+ * A failure the user will see: the plain-language message (see userMessage)
+ * plus its problem code. `action` names what was being done, for the log.
+ */
+export function reportProblem(area: Area, err: unknown, action: string, context: IncidentContext = {}): { error: string; incident?: string } {
+  const error = userMessage(err, action);
+  return { error, incident: recordIncident(area, err, { action, ...context }, error) };
 }
 
 // --------------------------------------------------------------------------
@@ -120,10 +131,9 @@ export function setReportSources(s: ReportSources): void { sources = s; }
 /** Hide the Windows user name / home folder (it's personal and never needed). */
 function redact(text: string): string {
   let out = text;
-  const home = process.env['USERPROFILE'] ?? process.env['HOME'];
   let user = '';
   try { user = userInfo().username; } catch { /* ignore */ }
-  if (home) out = out.split(home).join('%USERPROFILE%').split(home.replace(/\\/g, '/')).join('%USERPROFILE%');
+  if (HOME_DIR.length > 1) out = out.split(HOME_DIR).join('%USERPROFILE%').split(HOME_DIR.replace(/\\/g, '/')).join('%USERPROFILE%');
   if (user && user.length > 2) out = out.replace(new RegExp(user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '<user>');
   return out;
 }
@@ -163,7 +173,7 @@ export function buildReport(focus?: string): string {
 
   L.push('', '--- Log (last 150 lines) ---');
   try {
-    const log = readFileSync(join(LOG_DIR, 'app.log'), 'utf-8').split('\n').slice(-151).map(l => (l.length > 400 ? l.slice(0, 400) + '…' : l));
+    const log = readFileSync(LOG_FILE, 'utf-8').split('\n').slice(-151).map(l => (l.length > 400 ? l.slice(0, 400) + '…' : l));
     L.push(...log);
   } catch { L.push('(no log file yet)'); }
   return redact(L.join('\n'));

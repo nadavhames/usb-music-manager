@@ -19,7 +19,8 @@ import { readdir, stat } from 'fs/promises';
 import { join, extname, basename, relative, sep } from 'path';
 import type { DriveInfo, Song } from '../shared/types';
 import { IS_WIN } from './paths';
-import { runProcess } from './proc';
+import { runPowerShell, runProcess } from './proc';
+import { errnoCode } from './errors';
 import { kernel32, queryDevice, hasMedia, wstr, fromW, type Kernel32 } from './winapi';
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.aac', '.wma', '.opus']);
@@ -39,7 +40,9 @@ export interface DriveInternal extends DriveInfo {
 
 const DRIVE_REMOVABLE = 2;
 const DRIVE_FIXED = 3;
-const ERROR_NOT_READY = 21; // empty card-reader slot / no media
+const ERROR_NOT_READY = 21;              // empty card-reader slot / no media
+const ERROR_UNRECOGNIZED_VOLUME = 1005;  // no file system Windows knows (Mac, Linux, BitLocker…)
+const FILE_READ_ONLY_VOLUME = 0x00080000;
 
 function detectWindowsFfi(k: Kernel32): DriveInternal[] {
   const mask = k.GetLogicalDrives();
@@ -82,7 +85,7 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
       drives.push({
         id: `letter-${letter}`, path: root, label: model || 'USB drive', fsType: 'RAW',
         totalBytes: 0, freeBytes: 0, readable: false,
-        problem: volErr === 1005
+        problem: volErr === ERROR_UNRECOGNIZED_VOLUME
           ? 'Windows doesn’t recognise the format of this drive. If it came from a Mac or Linux computer, or is encrypted (BitLocker), it isn’t damaged — don’t repair or format it here.'
           : 'Windows can’t read this USB stick — its file system looks damaged.',
         fixedDisk: type === DRIVE_FIXED,
@@ -99,8 +102,8 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
       totalBytes,
       freeBytes: Number(new DataView(avail.buffer).getBigUint64(0, true)),
       readable: true,
-      // FILE_READ_ONLY_VOLUME: lock switch on the stick or a read-only file system.
-      readOnly: (new DataView(flags.buffer).getUint32(0, true) & 0x00080000) !== 0,
+      // Lock switch on the stick, or a read-only file system.
+      readOnly: (new DataView(flags.buffer).getUint32(0, true) & FILE_READ_ONLY_VOLUME) !== 0,
       fixedDisk: type === DRIVE_FIXED,
     });
   }
@@ -110,7 +113,7 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
 async function detectWindowsPowershell(): Promise<DriveInternal[]> {
   const script = 'Get-CimInstance Win32_LogicalDisk -Filter "DriveType=2" | ' +
     'Select-Object DeviceID,FreeSpace,Size,VolumeSerialNumber,VolumeName,FileSystem | ConvertTo-Json -Compress';
-  const res = await runProcess(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs: 20_000, boost: false });
+  const res = await runPowerShell(script, 20_000);
   if (res.code !== 0) throw new Error(`PowerShell drive query failed: ${res.stderrTail.slice(-200)}`);
   if (!res.stdout.trim()) return [];
   const raw = JSON.parse(res.stdout) as unknown;
@@ -207,7 +210,7 @@ export async function fastDetection(): Promise<boolean> {
 
 /** Read errors that indicate file-system damage. Permission-restricted folders (EACCES/EPERM on an NTFS drive) don't. */
 function countError(stats: { errors: number }, e: unknown): void {
-  const code = (e as NodeJS.ErrnoException)?.code;
+  const code = errnoCode(e);
   if (code !== 'EACCES' && code !== 'EPERM' && code !== 'ENOENT') stats.errors++;
 }
 

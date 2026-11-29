@@ -226,7 +226,7 @@ export type AppRPC = {
       // Destructive actions name the stick the user was looking at; they are
       // refused if a different stick is selected by the time they run.
       deleteSong:           { params: { relPath: string; driveId?: string }; response: Ok };
-      deleteSongs:          { params: { relPaths: string[]; driveId?: string }; response: { deleted: number; error?: string } };
+      deleteSongs:          { params: { relPaths: string[]; driveId?: string }; response: { deleted: number; error?: string; incident?: string } };
       openUsbFolder:        { params: Empty; response: Ok };
       checkUsbHealth:       { params: Empty; response: UsbStatus };
       repairUsb:            { params: { driveId?: string }; response: Started };
@@ -253,21 +253,21 @@ export type AppRPC = {
       removeFromBackup:     { params: { id: string }; response: Ok };
       restoreFromBackup:    { params: { ids: string[] }; response: { added: number; skipped: number } };
       /** Saves History to Documents and shows it in Explorer. */
-      exportHistory:        { params: Empty; response: { path?: string; error?: string } };
+      exportHistory:        { params: Empty; response: { path?: string; error?: string; incident?: string } };
       /** Asks for a file, merges it into History. */
-      importHistory:        { params: Empty; response: { added: number; error?: string } };
+      importHistory:        { params: Empty; response: { added: number; error?: string; incident?: string } };
       // Settings / tools
       getSettings:          { params: Empty; response: AppSettings };
       setTheme:             { params: { theme: Theme }; response: Empty };
       getToolsStatus:       { params: Empty; response: ToolsStatus };
       /** Starts a check; progress/outcome arrive as `toolsStatusChanged`. */
       checkToolUpdates:     { params: Empty; response: Started };
-      checkAppUpdate:       { params: Empty; response: { available: boolean; version?: string; error?: string } };
+      checkAppUpdate:       { params: Empty; response: { available: boolean; version?: string; error?: string; incident?: string } };
       openLogsFolder:       { params: Empty; response: Ok };
       /** Copies a full problem report (newest problems first; `code` first if given) to the clipboard. */
       copyProblemReport:    { params: { code?: string }; response: Ok };
       /** Saves the same report to the Desktop and shows it in Explorer (to attach to an email). */
-      saveProblemReport:    { params: { code?: string }; response: { path?: string; error?: string } };
+      saveProblemReport:    { params: { code?: string }; response: { path?: string; error?: string; incident?: string } };
       /** Copies the report and opens a pre-filled GitHub issue in the browser (public!). */
       reportOnGithub:       { params: { code?: string }; response: Ok };
       /**

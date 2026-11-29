@@ -118,7 +118,7 @@ describe('USB health check + repair (old-version stick)', () => {
     writeFileSync(join(root, 'FILE0003.CHK'), goodMp3());
     const { health } = await checkUsbHealth(drive, [], 0, [], [], new AbortController().signal);
     expect(health.recoverable).toEqual(['FILE0003.CHK']);
-    await repairUsb(drive, health, { setStep: () => {}, redetect: async () => drive, recheck: async () => health, requeueReplacements: () => 0 });
+    await repairUsb(drive, health, { setStep: () => {}, redetect: async () => ({ state: 'readable' as const, drive }), recheck: async () => health, requeueReplacements: () => 0 });
     expect(readdirSync(root)).toEqual(['Recovered song 01.mp3']);
   });
 
