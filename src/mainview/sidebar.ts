@@ -18,17 +18,17 @@ function usbText(): { name: string; sub: string } {
   const u = state.usb;
   const d = u.drive;
   switch (u.phase) {
-    case 'ejecting': return { name: 'Ejecting…', sub: u.maintenanceStep ?? 'Please wait' };
-    case 'repairing': return { name: 'Repairing USB…', sub: 'Don’t unplug it' };
-    case 'formatting': return { name: 'Formatting USB…', sub: 'Don’t unplug it' };
-    case 'unreadable': return { name: d?.label || 'USB drive', sub: '⚠ Needs repair' };
+    case 'ejecting': return { name: 'Removing your USB…', sub: u.maintenanceStep ?? 'Please wait' };
+    case 'repairing': return { name: 'Repairing your USB…', sub: 'Don’t unplug it' };
+    case 'formatting': return { name: 'Formatting your USB…', sub: 'Don’t unplug it' };
+    case 'unreadable': return { name: d?.label || 'USB', sub: 'Needs repair' };
     case 'ready':
-      if (d) return { name: driveName(d), sub: d.readOnly ? '🔒 Locked (write-protected)' : `${formatBytes(d.freeBytes)} free` };
+      if (d) return { name: driveName(d), sub: d.readOnly ? 'Locked (write-protected)' : `${formatBytes(d.freeBytes)} free` };
       break;
     case 'absent':
-      if (u.ejectedLabel) return { name: '✓ Safe to remove', sub: `You can unplug ${u.ejectedLabel} now.` };
+      if (u.ejectedLabel) return { name: 'Safe to unplug', sub: `You can unplug ${u.ejectedLabel} now.` };
   }
-  return { name: 'No USB plugged in', sub: 'Plug in a USB stick' };
+  return { name: 'No USB plugged in', sub: 'Plug in your USB' };
 }
 
 function renderUsbPanel(): void {
@@ -55,8 +55,8 @@ function renderUsbPanel(): void {
   }
 
   setHidden(el('usb-busy'), !writing);
-  setText(el('usb-busy'), u.phase === 'repairing' ? '⚠ Repairing — don’t unplug'
-    : u.phase === 'formatting' ? '⚠ Formatting — don’t unplug' : '⚠ Copying — don’t unplug');
+  setText(el('usb-busy-text'), u.phase === 'repairing' ? 'Repairing · don’t unplug'
+    : u.phase === 'formatting' ? 'Formatting · don’t unplug' : 'Copying · don’t unplug');
   setHidden(el('eject-btn'), !(u.phase === 'ready' || u.phase === 'unreadable'));
 }
 
@@ -67,7 +67,7 @@ function renderBadges(): void {
   const q = el('queue-badge');
   const warn = active === 0 && failed > 0;
   setText(q, warn ? '!' : String(active));
-  setClass(q, warn ? 'badge badge-warn' : 'badge');
+  setClass(q, warn ? 'badge warn' : 'badge');
   setHidden(q, active === 0 && !warn);
   setAttr(q, 'title', warn ? `${plural(failed, 'download')} failed` : `${active} in progress`);
 
@@ -90,6 +90,6 @@ export function initSidebar(): void {
   eject.addEventListener('click', async () => {
     if (state.player.kind === 'usb') stopPlayer();
     const r = await run(() => api.ejectUsb(state.usb.drive?.id), { button: eject });
-    if (r) outcome(r.started, null, r, 'Could not eject the USB.');
+    if (r) outcome(r.started, null, r, 'Couldn’t remove the USB safely.');
   });
 }

@@ -358,11 +358,14 @@ so top-level names never land on `window`.
 ## UI principles
 
 The app should feel like a simple appliance, not a tool:
-- **One obvious action per screen.** Rarely needed actions (sort, delete
+See `docs/DESIGN.md` for the visual and copy rules (tokens, components,
+icons, wording).
+
+- **One obvious action per screen. Rarely needed actions (sort, delete
   several, open in Explorer, check the USB) live in one "⋯" menu, not as
   buttons in the header.
 - **No meaningless choices.** A song that's already on the stick shows
-  "✓ On your USB" instead of offering to add a duplicate.
+  "On your USB" instead of offering to add a duplicate.
 - **Plain language first.** Technical detail (tool versions, raw yt-dlp output)
   is one "details" click away, never on screen by default.
 - **Show something only when it matters.** Banners, notices and batch buttons
@@ -372,8 +375,8 @@ The app should feel like a simple appliance, not a tool:
   which opens "delete several" with the biggest songs first. A locked stick
   says to slide its lock switch. Offline says it carries on by itself. Error
   codes and tool names stay in the log file.
-- **Buttons toggle the way you'd expect.** "▶ Preview" becomes "■ Stop", and
-  the playing song's ▶ becomes ⏸.
+- **Buttons toggle the way you'd expect.** "Preview" becomes "Stop", and the
+  playing song's play button becomes pause.
 - **Each problem is said once.** No badge plus banner plus message for the
   same thing, and the Settings "!" badge appears only when the user must act
   there.
@@ -391,8 +394,9 @@ point-and-click user would.
 ## UI performance
 
 - **Virtualised lists.** Library and History render only the rows in view.
-  With 2,000 songs that's about 20 rows and 160 DOM nodes instead of about
-  20,000, and switching views stays instant on a slow PC.
+  With 2,000 songs that's about 20 rows and about 270 DOM nodes (each icon
+  is a small inline SVG) instead of about 20,000, and switching views stays
+  instant on a slow PC.
 - **Slim queue pushes.** Updates omit raw error text, which can be KBs per
   song. The text is fetched only when "details" is opened. Progress ticks are
   throttled, and the list isn't rebuilt on USB polls.
@@ -481,9 +485,9 @@ Looked at and deliberately **not** changed:
 | `confirm()` dialogs froze the UI | Non-blocking modal |
 | Raw yt-dlp errors | Plain-language errors, with "details" on demand and a Retry button |
 | Separate players for library and preview; both could play at once | One player bar; preview has "Add to USB" |
-| No way to tell what's already queued or on the stick | Search results show "✓ Added" or "On USB" |
-| History couldn't restore a lost stick in one go | "Put N missing songs back on USB" |
-| No eject; no "don't unplug" warning | "Safely remove" button and a "Copying — don't unplug" indicator |
+| No way to tell what's already queued or on the stick | Search results show "Added" or "On your USB" |
+| History couldn't restore a lost stick in one go | "Add N missing songs to USB" |
+| No eject; no "don't unplug" warning | "Safely remove" button and a "Copying · don't unplug" indicator |
 | Only one drive considered; letter changes broke things | Drive picker when several sticks are attached; volume-serial identity |
 | No filter for large libraries or history | Filter boxes |
 | Pasting a link or playlist did nothing useful | Links list their videos; "Add all" for playlists |

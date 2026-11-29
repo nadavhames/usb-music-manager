@@ -1,11 +1,11 @@
 import type { SoundOptions, Theme, ToolState } from '../../shared/types';
 import { api } from '../api';
-import { el, esc, setAttr, setHidden, setHtml, setText } from '../dom';
+import { el, esc, setAttr, setClass, setHidden, setHtml, setText } from '../dom';
 import { ago, plural } from '../format';
 import { defineView, whenShown } from '../nav';
 import { askEmailReport, askGithubReport, copyReport, saveReport } from '../report';
 import { state, subscribe } from '../store';
-import { outcome, run } from '../ui';
+import { outcome, pill, run } from '../ui';
 import { retrySetup } from '../banners';
 
 // ============================================================
@@ -29,11 +29,11 @@ const withCode = (t: ToolState): string => `${t.error ?? 'Something needs attent
 
 function toolPill(t: ToolState): string {
   switch (t.status) {
-    case 'updating': return '<span class="pill">Checking for updates…</span>';
-    case 'ready': return '<span class="pill ok">Up to date</span>';
-    case 'installing': return `<span class="pill">Installing ${t.progress ?? 0}%</span>`;
-    case 'error': return '<span class="pill err">Problem</span>';
-    case 'missing': return '<span class="pill warn">Not installed</span>';
+    case 'updating': return pill('Checking for updates…', 'info');
+    case 'ready': return pill('Up to date', 'ok', 'check');
+    case 'installing': return pill(`Installing… ${t.progress ?? 0}%`, 'info');
+    case 'error': return pill('Problem', 'bad', 'alert');
+    case 'missing': return pill('Not installed', 'warn');
   }
 }
 
@@ -43,14 +43,16 @@ function renderTools(): void {
   const broken = t.tools.find(x => x.status === 'error');
   const busy = t.tools.find(x => x.status === 'installing' || x.status === 'updating');
   const lastCheck = Math.min(...t.tools.map(x => x.checkedAt ?? Date.now()));
-  setText(el('tools-summary'), broken ? `⚠ ${withCode(broken)}`
+  const summary = el('tools-summary');
+  setClass(summary, broken ? 'tone-bad' : '');
+  setText(summary, broken ? withCode(broken)
     : busy ? (busy.status === 'installing' ? `Setting up… ${busy.progress ?? 0}%` : 'Checking for updates…')
-    : t.ready ? `✓ Ready and up to date (checked ${ago(lastCheck)})` : 'Getting ready…');
+    : t.ready ? `Ready and up to date · checked ${ago(lastCheck)}` : 'Getting ready…');
 
   setHtml(el('tools-list'), t.tools.map(x => {
     const meta = x.status === 'error' ? esc(x.error) : [
       x.version ? `Version ${esc(x.version)}` : '',
-      x.channel === 'nightly' ? 'nightly build (temporary — YouTube broke the stable one; switches back at the next stable release)' : '',
+      x.channel === 'nightly' ? 'nightly build (temporary: YouTube broke the stable one; it switches back at the next stable release)' : '',
       x.source === 'system' ? 'system copy' : x.checkedAt ? `checked ${ago(x.checkedAt)}` : '',
     ].filter(Boolean).join(' · ');
     return `<div class="tool-row"><div class="row-body"><div class="row-title">${esc(x.label)}</div><div class="row-meta">${meta}</div></div>${toolPill(x)}</div>`;
@@ -111,18 +113,18 @@ export function initSettings(): void {
   checkBtn.addEventListener('click', () => void retrySetup(checkBtn, 'Checking…'));
 
   el('export-history-btn').addEventListener('click', async () => {
-    const r = await run(() => api.exportHistory());
-    if (r) outcome(!!r.path, 'History saved to your Documents folder', r, 'Could not save your History.');
+    const r = await run(() => api.exportHistory(), { button: el<HTMLButtonElement>('export-history-btn') });
+    if (r) outcome(!!r.path, 'History saved to your Documents folder', r, 'Couldn’t save your History.');
   });
   el('import-history-btn').addEventListener('click', async () => {
-    const r = await run(() => api.importHistory());
-    if (r) outcome(!r.error, r.added ? `Added ${plural(r.added, 'song')} to your History` : 'Nothing new in that file', r, 'Could not read that file.');
+    const r = await run(() => api.importHistory(), { button: el<HTMLButtonElement>('import-history-btn') });
+    if (r) outcome(!r.error, r.added ? `Added ${plural(r.added, 'song')} to your History` : 'Nothing new in that file', r, 'Couldn’t read that file.');
   });
   el('open-logs-btn').addEventListener('click', () => void run(() => api.openLogsFolder()));
   const appUpdate = el<HTMLButtonElement>('check-app-update-btn');
   appUpdate.addEventListener('click', async () => {
     const r = await run(() => api.checkAppUpdate(), { button: appUpdate, label: 'Checking…' });
-    if (r) outcome(!r.error, r.available ? `Version ${r.version ?? ''} is available — see the banner at the top` : 'You have the latest version', r, 'Could not check for updates.');
+    if (r) outcome(!r.error, r.available ? `Version ${r.version ?? ''} is available. See the message at the top.` : 'You have the latest version', r, 'Couldn’t check for updates.');
   });
 
   el('copy-report-btn').addEventListener('click', () => void copyReport());

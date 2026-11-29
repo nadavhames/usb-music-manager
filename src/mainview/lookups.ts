@@ -59,5 +59,5 @@ export function addState(url: string): AddState {
   return b && isOnUsb(b) ? 'on-usb' : 'none';
 }
 
-/** The label of an "Add to USB" button in each state. */
-export const ADD_LABELS: Record<AddState, string> = { queued: '✓ Added', 'on-usb': '✓ On your USB', none: '⬇ Add to USB' };
+/** The label of an "Add to USB" button in each state (the views add the icon: download, or a check). */
+export const ADD_LABELS: Record<AddState, string> = { queued: 'Added', 'on-usb': 'On your USB', none: 'Add to USB' };

@@ -5,7 +5,8 @@ import { formatBytes, plural } from '../format';
 import { defineView, whenShown } from '../nav';
 import { isPaused, isPlaying, playUsb, setNextSong, stopPlayer, togglePause } from '../player';
 import { isAttached, isReady, loadPref, savePref, setUsb, state, subscribe } from '../store';
-import { bindFilter, confirmDialog, emptyState, findMusicButton, loadingState, outcome, run, toast } from '../ui';
+import { icon } from '../icons';
+import { bindFilter, confirmDialog, emptyState, findMusicButton, label, loadingState, outcome, run, toast } from '../ui';
 import { VirtualList } from '../vlist';
 import { onFreeUpSpace, renderHealth } from './health';
 
@@ -46,10 +47,10 @@ function songRow(s: Song): string {
   }
   const pause = playing && !isPaused();
   return `<div class="row${playing ? ' playing' : ''}" data-rel="${esc(s.relPath)}">
-    <span class="row-icon" aria-hidden="true">🎵</span>${meta}
+    <span class="row-lead">${icon.music}</span>${meta}
     <div class="row-actions">
-      <button class="btn-icon" data-action="play" title="${pause ? 'Pause' : 'Play'}" aria-label="${pause ? 'Pause' : 'Play'} ${esc(s.title)}">${pause ? '⏸' : '▶'}</button>
-      <button class="btn-icon btn-danger" data-action="delete" title="Delete from USB" aria-label="Delete ${esc(s.title)} from the USB">🗑</button>
+      <button class="btn-icon" data-action="play" title="${pause ? 'Pause' : 'Play'}" aria-label="${pause ? 'Pause' : 'Play'} ${esc(s.title)}">${pause ? icon.pause : icon.play}</button>
+      <button class="btn-icon danger" data-action="delete" title="Delete from USB" aria-label="Delete ${esc(s.title)} from your USB">${icon.trash}</button>
     </div></div>`;
 }
 
@@ -62,7 +63,7 @@ function renderSpace(): void {
   setStyle(bar, '--p', ((d.totalBytes - d.freeBytes) / d.totalBytes).toFixed(3));
   bar.classList.toggle('full', !!state.usb.isFull);
   setText(el('space-free'), `${formatBytes(d.freeBytes)} free of ${formatBytes(d.totalBytes)}`);
-  setText(el('space-fits'), state.usb.isFull ? 'Full' : `room for about ${state.usb.estimatedSongsFit ?? 0} more songs`);
+  setText(el('space-fits'), state.usb.isFull ? 'Full' : `Room for about ${state.usb.estimatedSongsFit ?? 0} more songs`);
 }
 
 function renderSelectBar(): void {
@@ -71,7 +72,7 @@ function renderSelectBar(): void {
   let bytes = 0;
   for (const s of state.songs) if (selected.has(s.relPath)) bytes += s.size;
   const n = selected.size;
-  setText(el('select-count'), n ? `${plural(n, 'song')} selected · frees ${formatBytes(bytes)}` : 'Tick the songs you want to delete');
+  setText(el('select-count'), n ? `${plural(n, 'song')} selected · frees ${formatBytes(bytes)}` : 'Select the songs to delete');
   setText(el('select-all-btn'), order.length && order.every(r => selected.has(r)) ? 'Select none' : 'Select all');
   setDisabled(el('delete-selected-btn'), n === 0);
 }
@@ -96,15 +97,16 @@ function render(): void {
 
   if (!isAttached(u)) {
     renderSelectBar();
-    message(emptyState('🔌', u.ejectedLabel ? 'USB safely removed' : 'Plug in your USB stick',
-      'Songs you add are downloaded right away and copied to the USB automatically when it’s plugged in.', findMusicButton));
+    message(u.ejectedLabel
+      ? emptyState('check', 'Your USB was safely removed', 'You can unplug it now. Songs you add are copied the next time you plug it in.', findMusicButton)
+      : emptyState('plug', 'Plug in your USB', 'Songs you add are downloaded right away and copied to your USB when you plug it in.', findMusicButton));
     return;
   }
   if (!ready) { renderSelectBar(); message(''); return; } // unreadable or busy: the health notice explains
   if (!state.songs.length) {
     renderSelectBar();
     message(u.activity === 'scan' ? loadingState('Reading your USB…')
-      : emptyState('🎵', 'No music on this USB yet', 'Find songs and they’ll be put on it automatically.', findMusicButton));
+      : emptyState('music', 'No songs on this USB yet', 'Find songs and they’re copied to it automatically.', findMusicButton));
     return;
   }
 
@@ -116,7 +118,7 @@ function render(): void {
   const key = `${u.drive?.id}|${u.songsVersion}|${view}`;
   if (key === shownKey) { list.refresh(); renderSelectBar(); return; }
   if (!songs.length) {
-    message(emptyState('🔎', `No songs match “${filter}”`, '', '<button class="btn btn-ghost" data-action="clear-filter">Show all songs</button>'));
+    message(emptyState('search', `No songs match “${filter}”`, '', `<button class="btn btn-secondary" data-action="clear-filter">${label('Show all songs')}</button>`));
     shownView = '';
     renderSelectBar();
     return;
@@ -144,28 +146,28 @@ function freeUpSpace(): void {
 async function deleteOne(song: Song, button: HTMLButtonElement): Promise<void> {
   const ok = await confirmDialog({
     title: 'Delete from USB?',
-    body: `“${song.title}” will be removed from the USB. It stays in your History, so you can add it back later.`,
+    body: `“${song.title}” is removed from your USB. It stays in your History, so you can add it back later.`,
     ok: 'Delete',
   });
   if (!ok) return;
   if (isPlaying('usb', song.relPath)) stopPlayer();
   const r = await run(() => api.deleteSong(song.relPath, state.usb.drive?.id), { button });
-  if (r) outcome(r.success, null, r, 'Could not delete the song.');
+  if (r) outcome(r.success, null, r, 'Couldn’t delete the song.');
 }
 
 async function deleteSelected(): Promise<void> {
   const rels = [...selected];
   if (!rels.length) return;
   const ok = await confirmDialog({
-    title: `Delete ${plural(rels.length, 'song')} from the USB?`,
-    body: 'They stay in your History, so you can put them back later.',
+    title: `Delete ${plural(rels.length, 'song')} from your USB?`,
+    body: 'They stay in your History, so you can add them back later.',
     ok: 'Delete',
   });
   if (!ok) return;
   if (state.player.kind === 'usb' && selected.has(state.player.key)) stopPlayer();
   const r = await run(() => api.deleteSongs(rels, state.usb.drive?.id), { button: el<HTMLButtonElement>('delete-selected-btn') });
   if (!r) return;
-  outcome(!r.error, `Deleted ${plural(r.deleted, 'song')}`, r, 'Could not delete the songs.');
+  outcome(!r.error, `Deleted ${plural(r.deleted, 'song')}`, r, 'Couldn’t delete the songs.');
   setSelecting(false);
 }
 
@@ -183,7 +185,7 @@ function initMenu(): void {
     const v = target.dataset['sort'];
     if (action === 'sort' && isSort(v)) { sort = v; savePref('librarySort', sort); render(); }
     else if (action === 'select') setSelecting(true);
-    else if (action === 'open-folder') void run(() => api.openUsbFolder()).then(r => { if (r) outcome(r.success, null, r, 'Could not open the USB.'); });
+    else if (action === 'open-folder') void run(() => api.openUsbFolder()).then(r => { if (r) outcome(r.success, null, r, 'Couldn’t open the USB.'); });
     else if (action === 'check') { toast('Checking your USB…'); void run(() => api.checkHealth()).then(s => { if (s) setUsb(s); }); }
   });
   document.addEventListener('click', e => { if (menu.open && !menu.contains(e.target as Node)) close(); });

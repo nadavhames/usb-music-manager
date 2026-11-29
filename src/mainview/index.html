@@ -7,57 +7,65 @@
   <link rel="stylesheet" href="views://mainview/index.css" />
 </head>
 <body>
-  <!-- Banners: each shows only while its situation exists (see banners.ts) -->
-  <div class="banner banner-info" id="update-banner" role="status" hidden>
-    <span class="banner-text" id="update-banner-text">A new version is available.</span>
-    <button class="btn btn-primary btn-sm" id="update-install-btn">Update &amp; restart</button>
-    <button class="btn btn-ghost btn-sm" id="update-dismiss-btn">Later</button>
+  <!-- Banners: each shows only while its situation exists (see banners.ts).
+       Same anatomy as every notice: icon · text · actions on the right.
+       <i data-icon> placeholders become the SVGs from icons.ts at start-up. -->
+  <div class="notice banner info" id="update-banner" role="status" hidden>
+    <span class="notice-icon"><i data-icon="info"></i></span>
+    <div class="notice-body"><p class="notice-text" id="update-banner-text">A new version is available.</p></div>
+    <div class="notice-actions">
+      <button class="btn btn-secondary" id="update-dismiss-btn">Later</button>
+      <button class="btn btn-primary" id="update-install-btn">Update and restart</button>
+    </div>
   </div>
 
-  <div class="banner banner-warn" id="close-banner" role="status" hidden>
-    <span class="spinner"></span>
-    <span class="banner-text" id="close-text">Finishing up — the app will close by itself in a moment.</span>
-    <button class="btn btn-ghost btn-sm" id="close-now-btn">Close now</button>
+  <div class="notice banner warn" id="close-banner" role="status" hidden>
+    <span class="notice-icon"><span class="spinner"></span></span>
+    <div class="notice-body"><p class="notice-text" id="close-text">Finishing up. The app closes by itself in a moment.</p></div>
+    <div class="notice-actions"><button class="btn btn-secondary" id="close-now-btn">Close now…</button></div>
   </div>
 
-  <div class="banner banner-info" id="setup-banner" role="status" hidden>
-    <span class="spinner" id="setup-spinner"></span>
-    <span class="banner-text" id="setup-text">Setting up the downloader…</span>
-    <div class="setup-progress" id="setup-progress"><div class="progress-bar" id="setup-bar"></div></div>
-    <button class="btn btn-ghost btn-sm" id="setup-retry-btn" hidden>Try again</button>
+  <div class="notice banner info" id="setup-banner" role="status" hidden>
+    <span class="notice-icon" id="setup-icon"><span class="spinner"></span></span>
+    <div class="notice-body"><p class="notice-text" id="setup-text">Getting ready for first use…</p></div>
+    <div class="notice-actions">
+      <div class="setup-progress" id="setup-progress"><div class="progress-track"><div class="progress-bar" id="setup-bar"></div></div></div>
+      <button class="btn btn-secondary" id="setup-retry-btn" hidden>Try again</button>
+    </div>
   </div>
 
-  <div class="banner banner-warn" id="recovered-banner" role="status" hidden>
-    <span class="banner-text" id="recovered-text"></span>
-    <button class="btn btn-ghost btn-sm" id="recovered-dismiss-btn">OK</button>
+  <div class="notice banner warn" id="recovered-banner" role="status" hidden>
+    <span class="notice-icon"><i data-icon="alert"></i></span>
+    <div class="notice-body"><p class="notice-text" id="recovered-text"></p></div>
+    <div class="notice-actions"><button class="btn btn-secondary" id="recovered-dismiss-btn">Dismiss</button></div>
   </div>
 
   <div id="app">
     <aside class="sidebar">
       <div class="sidebar-header">
-        <span class="app-icon" aria-hidden="true">🎵</span>
+        <span class="app-icon" aria-hidden="true"><i data-icon="music"></i></span>
         <span class="app-name">USB Music</span>
       </div>
 
       <nav class="nav-list" aria-label="Main">
-        <button class="nav-item" data-view="search"><span class="nav-icon" aria-hidden="true">🔍</span><span>Find music</span></button>
-        <button class="nav-item active" data-view="library"><span class="nav-icon" aria-hidden="true">💿</span><span>On my USB</span></button>
-        <button class="nav-item" data-view="queue"><span class="nav-icon" aria-hidden="true">⬇</span><span>Downloads</span><span class="badge" id="queue-badge" hidden>0</span></button>
-        <button class="nav-item" data-view="backup"><span class="nav-icon" aria-hidden="true">🗂</span><span>History</span></button>
-        <button class="nav-item" data-view="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span>Settings</span><span class="badge badge-warn" id="settings-badge" title="Needs your attention" hidden>!</span></button>
+        <button class="nav-item" data-view="search"><i data-icon="search"></i><span>Find music</span></button>
+        <button class="nav-item active" data-view="library"><i data-icon="usb"></i><span>On my USB</span></button>
+        <button class="nav-item" data-view="queue"><i data-icon="download"></i><span>Downloads</span><span class="badge" id="queue-badge" hidden>0</span></button>
+        <button class="nav-item" data-view="backup"><i data-icon="history"></i><span>History</span></button>
+        <button class="nav-item" data-view="settings"><i data-icon="settings"></i><span>Settings</span><span class="badge warn" id="settings-badge" title="Needs your attention" hidden>!</span></button>
       </nav>
 
       <div class="usb-panel" id="usb-panel" aria-live="polite">
         <div class="usb-row">
           <div class="usb-indicator" id="usb-indicator" aria-hidden="true"></div>
           <div class="usb-info">
-            <div class="usb-name" id="usb-name">Looking for USB…</div>
-            <select class="drive-select" id="drive-select" hidden aria-label="Which USB stick to use"></select>
+            <div class="usb-name" id="usb-name">Looking for your USB…</div>
+            <select class="input drive-select" id="drive-select" hidden aria-label="Which USB to use"></select>
             <div class="usb-sub" id="usb-sub"></div>
           </div>
         </div>
-        <div class="usb-busy" id="usb-busy" hidden>⚠ Copying — don’t unplug</div>
-        <button class="btn btn-ghost btn-sm usb-eject" id="eject-btn" hidden>⏏ Safely remove</button>
+        <div class="usb-busy" id="usb-busy" hidden><i data-icon="alert"></i><span id="usb-busy-text">Copying · don’t unplug</span></div>
+        <button class="btn btn-secondary usb-eject" id="eject-btn" hidden><i data-icon="eject"></i>Safely remove</button>
       </div>
     </aside>
 
@@ -67,25 +75,25 @@
         <header class="view-header">
           <h1 id="library-title">On my USB</h1>
           <div class="space-card" id="space-card" hidden>
-            <div class="space-track"><div class="space-bar" id="space-bar"></div></div>
+            <div class="progress-track"><div class="progress-bar" id="space-bar"></div></div>
             <div class="space-labels">
               <span id="space-free">–</span>
               <span id="space-fits"></span>
             </div>
           </div>
         </header>
-        <div class="notice health" id="health-notice" hidden></div>
+        <div class="notice" id="health-notice" hidden></div>
         <div class="toolbar" id="library-toolbar" hidden>
           <span class="toolbar-text" id="library-count"></span>
-          <input class="filter-input" id="library-filter" type="search" placeholder="Filter songs…" aria-label="Filter songs" autocomplete="off" hidden />
+          <input class="input filter-input" id="library-filter" type="search" placeholder="Filter songs" aria-label="Filter songs" autocomplete="off" hidden />
           <!-- Everything rarely needed lives in one menu, so the screen stays simple. -->
           <details class="menu" id="library-menu">
-            <summary class="btn-icon" title="More options" aria-label="More options">⋯</summary>
+            <summary class="btn-icon" title="More options" aria-label="More options"><i data-icon="more"></i></summary>
             <div class="menu-items" role="menu">
-              <div class="menu-label">Sort</div>
-              <button role="menuitemradio" data-action="sort" data-sort="name">Name A–Z</button>
-              <button role="menuitemradio" data-action="sort" data-sort="newest">Newest first</button>
-              <button role="menuitemradio" data-action="sort" data-sort="largest">Largest first</button>
+              <div class="section-label">Sort</div>
+              <button role="menuitemradio" data-action="sort" data-sort="name"><i data-icon="check"></i>Name A–Z</button>
+              <button role="menuitemradio" data-action="sort" data-sort="newest"><i data-icon="check"></i>Newest first</button>
+              <button role="menuitemradio" data-action="sort" data-sort="largest"><i data-icon="check"></i>Largest first</button>
               <hr>
               <button role="menuitem" data-action="select" id="select-mode-btn">Delete several songs…</button>
               <button role="menuitem" data-action="open-folder" id="open-usb-btn">Open in File Explorer</button>
@@ -95,9 +103,9 @@
         </div>
         <div class="toolbar select-bar" id="select-bar" hidden>
           <span class="toolbar-text" id="select-count"></span>
-          <button class="btn btn-ghost btn-sm" id="select-all-btn">Select all</button>
-          <button class="btn btn-danger btn-sm" id="delete-selected-btn" disabled>🗑 Delete selected</button>
-          <button class="btn btn-ghost btn-sm" id="select-cancel-btn">Cancel</button>
+          <button class="btn btn-ghost" id="select-all-btn">Select all</button>
+          <button class="btn btn-secondary" id="select-cancel-btn">Cancel</button>
+          <button class="btn btn-danger" id="delete-selected-btn" disabled><i data-icon="trash"></i>Delete selected…</button>
         </div>
         <div class="list" id="song-list"></div>
       </section>
@@ -107,20 +115,20 @@
         <header class="view-header">
           <h1 id="search-title">Find music</h1>
           <form class="search-form" id="search-form" role="search">
-            <input class="search-input" id="search-input" type="search" maxlength="300"
-              placeholder="Song, artist — or paste a YouTube link" autocomplete="off" aria-label="Search YouTube for a song, artist, link or playlist" />
+            <input class="input search-input" id="search-input" type="search" maxlength="300"
+              placeholder="Song, artist or YouTube link" autocomplete="off" aria-label="Search YouTube for a song, artist, link or playlist" />
             <button class="btn btn-primary" type="submit" id="search-btn">Search</button>
           </form>
         </header>
         <div class="toolbar search-history" id="search-history" hidden>
-          <span class="toolbar-label">Recent:</span>
+          <span class="toolbar-label">Recent</span>
           <div class="search-history-chips" id="search-history-chips"></div>
           <button class="link-btn" data-action="clear-history">Clear</button>
         </div>
         <div class="toolbar" id="search-summary" hidden>
           <span class="toolbar-text" id="search-summary-text"></span>
-          <button class="btn btn-primary btn-sm" id="add-all-btn">⬇ Add all to USB</button>
-          <button class="btn btn-ghost btn-sm" id="show-playlist-btn" hidden>Show whole playlist</button>
+          <button class="btn btn-secondary" id="show-playlist-btn" hidden>Show whole playlist</button>
+          <button class="btn btn-primary" id="add-all-btn">Add all to USB</button>
         </div>
         <div class="list" id="search-results" aria-live="polite"></div>
       </section>
@@ -129,27 +137,26 @@
       <section class="view" id="view-queue" aria-labelledby="queue-title">
         <header class="view-header">
           <h1 id="queue-title">Downloads</h1>
-          <span class="header-note" id="queue-summary"></span>
-          <button class="btn btn-ghost btn-sm" id="retry-all-btn" hidden>↻ Retry all failed</button>
-          <button class="btn btn-ghost btn-sm" id="cancel-all-btn" hidden>Cancel all waiting</button>
-          <button class="btn btn-ghost btn-sm" id="clear-finished-btn" hidden>Clear finished</button>
         </header>
         <div class="notice" id="queue-notice" role="status" hidden></div>
+        <div class="toolbar" id="queue-toolbar" hidden>
+          <span class="toolbar-text" id="queue-summary"></span>
+          <button class="btn btn-secondary" id="clear-finished-btn" hidden>Clear finished</button>
+          <button class="btn btn-secondary" id="cancel-all-btn" hidden>Cancel all waiting…</button>
+          <button class="btn btn-secondary" id="retry-all-btn" hidden><i data-icon="retry"></i>Retry all failed</button>
+        </div>
         <div class="list" id="queue-list"></div>
       </section>
 
       <!-- History -->
       <section class="view" id="view-backup" aria-labelledby="backup-title">
         <header class="view-header">
-          <div class="view-heading">
-            <h1 id="backup-title">History</h1>
-            <p class="view-subtitle">Every song you’ve added. Lost or replaced your USB? One click puts them all back.</p>
-          </div>
-          <button class="btn btn-primary btn-sm" id="restore-all-btn" hidden disabled>⬇ Put missing songs back on USB</button>
+          <h1 id="backup-title">History</h1>
+          <button class="btn btn-primary" id="restore-all-btn" hidden disabled></button>
         </header>
         <div class="toolbar" id="backup-toolbar" hidden>
           <span class="toolbar-text" id="backup-count"></span>
-          <input class="filter-input" id="backup-filter" type="search" placeholder="Filter songs…" aria-label="Filter History" autocomplete="off" hidden />
+          <input class="input filter-input" id="backup-filter" type="search" placeholder="Filter songs" aria-label="Filter History" autocomplete="off" hidden />
         </div>
         <div class="list" id="backup-list"></div>
       </section>
@@ -159,19 +166,19 @@
         <header class="view-header"><h1 id="settings-title">Settings</h1></header>
         <div class="settings-body">
           <section class="settings-section">
-            <h2>Songs</h2>
+            <h2 class="section-label">Songs</h2>
             <div class="setting-stack">
               <div class="setting-row">
                 <div class="setting-text">
                   <div id="even-volume-label">Even out volume</div>
-                  <div class="hint">Every song plays at the same loudness — no reaching for the volume mid-run.</div>
+                  <div class="hint">Every song plays at the same loudness, so there’s no reaching for the volume mid-run.</div>
                 </div>
                 <button class="switch" role="switch" aria-checked="true" aria-labelledby="even-volume-label" data-sound="evenVolume"></button>
               </div>
               <div class="setting-row">
                 <div class="setting-text">
                   <div id="skip-label">Skip intros and talking</div>
-                  <div class="hint">Cuts the non-music parts of music videos and silence at the start and end.</div>
+                  <div class="hint">Cuts the non-music parts of music videos, and silence at the start and end.</div>
                 </div>
                 <button class="switch" role="switch" aria-checked="true" aria-labelledby="skip-label" data-sound="skipNonMusic"></button>
               </div>
@@ -180,7 +187,7 @@
           </section>
 
           <section class="settings-section">
-            <h2>Appearance</h2>
+            <h2 class="section-label">Appearance</h2>
             <div class="setting-row">
               <div class="setting-text">Theme</div>
               <div class="toggle-group" role="group" aria-label="Theme">
@@ -192,42 +199,42 @@
           </section>
 
           <section class="settings-section">
-            <h2>Downloader</h2>
+            <h2 class="section-label">Downloader</h2>
             <div class="setting-row">
               <div class="setting-text">
                 <div id="tools-summary">Checking…</div>
-                <div class="hint">Installed and kept up to date automatically — nothing to do here.
+                <div class="hint">Installed and kept up to date automatically. Nothing to do here.
                   <button class="link-btn" id="tools-details-btn" aria-expanded="false" aria-controls="tools-list">Details</button></div>
               </div>
-              <button class="btn btn-ghost btn-sm" id="check-updates-btn">Check now</button>
+              <button class="btn btn-secondary" id="check-updates-btn">Check now</button>
             </div>
             <div class="tools-list" id="tools-list" hidden></div>
           </section>
 
           <section class="settings-section">
-            <h2>Your History</h2>
+            <h2 class="section-label">History</h2>
             <div class="setting-row">
               <div class="setting-text">
                 <div>Back up your song list</div>
-                <div class="hint">So you can get all your songs back even if this PC breaks.</div>
+                <div class="hint">So you can get all your songs back, even if this PC breaks.</div>
               </div>
               <div class="btn-group">
-                <button class="btn btn-ghost btn-sm" id="export-history-btn">Export…</button>
-                <button class="btn btn-ghost btn-sm" id="import-history-btn">Import…</button>
+                <button class="btn btn-secondary" id="export-history-btn">Export</button>
+                <button class="btn btn-secondary" id="import-history-btn">Import…</button>
               </div>
             </div>
           </section>
 
           <section class="settings-section">
-            <h2>Something not working?</h2>
+            <h2 class="section-label">Something not working?</h2>
             <div class="setting-row">
               <div class="setting-text">
                 <div>Tell whoever helps you the <b>code</b> shown next to the problem (like <code>D22-7KQ4</code>).</div>
-                <div class="hint">Or send them a full report: copy it and paste it into an email or message.</div>
+                <div class="hint">Or send them a full report: copy it, then paste it into an email or message.</div>
               </div>
               <div class="btn-group">
-                <button class="btn btn-primary btn-sm" id="email-report-btn" hidden>Email the developer</button>
-                <button class="btn btn-ghost btn-sm" id="copy-report-btn">Copy problem report</button>
+                <button class="btn btn-secondary" id="copy-report-btn">Copy problem report</button>
+                <button class="btn btn-primary" id="email-report-btn" hidden>Email the developer…</button>
               </div>
             </div>
             <div class="setting-links">
@@ -238,10 +245,10 @@
           </section>
 
           <section class="settings-section">
-            <h2>About</h2>
+            <h2 class="section-label">About</h2>
             <div class="setting-row">
               <div class="setting-text">USB Music Manager <code id="app-version">–</code></div>
-              <button class="btn btn-ghost btn-sm" id="check-app-update-btn">Check for updates</button>
+              <button class="btn btn-secondary" id="check-app-update-btn">Check for updates</button>
             </div>
           </section>
         </div>
@@ -256,8 +263,8 @@
       <span class="now-playing-title" id="player-title">–</span>
     </div>
     <audio id="player" controls preload="none" controlslist="nodownload noplaybackrate noremoteplayback"></audio>
-    <button class="btn btn-primary btn-sm" id="player-add-btn" hidden>⬇ Add to USB</button>
-    <button class="btn-icon" id="player-close" title="Stop" aria-label="Stop and close the player">✕</button>
+    <button class="btn btn-primary" id="player-add-btn" hidden></button>
+    <button class="btn-icon" id="player-close" title="Stop" aria-label="Stop and close the player"><i data-icon="x"></i></button>
   </div>
 
   <!-- Confirm dialog (non-blocking replacement for window.confirm) -->
@@ -266,7 +273,7 @@
       <p class="modal-title" id="confirm-title"></p>
       <p class="modal-body" id="confirm-body"></p>
       <div class="modal-actions">
-        <button class="btn btn-ghost" value="cancel" id="confirm-cancel">Cancel</button>
+        <button class="btn btn-secondary" value="cancel" id="confirm-cancel">Cancel</button>
         <button class="btn btn-danger" value="ok" id="confirm-ok">Delete</button>
       </div>
     </form>

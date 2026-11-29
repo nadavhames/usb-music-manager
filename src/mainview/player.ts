@@ -5,7 +5,7 @@ import { el, schedule, setDisabled, setHidden, setText } from './dom';
 import { errMsg } from './format';
 import { ADD_LABELS, addState } from './lookups';
 import { publish, state, subscribe } from './store';
-import { toast, toastProblem } from './ui';
+import { setLabel, toast, toastProblem } from './ui';
 
 // ============================================================
 // One player bar for both USB songs and YouTube previews, so two things can
@@ -57,7 +57,7 @@ function show(label: string): void {
 
 export function playUsb(song: Song): void {
   const url = serverUrl(encodeURIComponent(song.relPath));
-  if (!url) { toast('The app is still starting — try again in a moment.', 'error'); return; }
+  if (!url) { toast('The app is still starting. Try again in a moment.', 'error'); return; }
   release();
   seq++;
   state.player = { kind: 'usb', key: song.relPath, title: song.title, thumb: '', driveId: state.usb.drive?.id ?? '', failed: false };
@@ -70,7 +70,7 @@ export async function playPreview(url: string, title: string, thumb: string, res
   const mine = ++seq;
   retried = resumeAt > 0;
   state.player = { kind: 'preview', key: url, title, thumb, driveId: '', failed: false };
-  show('Preview — loading…');
+  show('Preview · loading…');
   try {
     const res = await api.previewUrl(url);
     if (mine !== seq) return; // the user moved on
@@ -111,7 +111,7 @@ function renderAddButton(): void {
   if (!offer) return;
   const st = addState(p.key);
   setDisabled(btn, st !== 'none');
-  setText(btn, ADD_LABELS[st]);
+  setLabel(btn, ADD_LABELS[st], st === 'none' ? 'download' : 'check');
 }
 
 export function initPlayer(): void {
@@ -136,7 +136,7 @@ export function initPlayer(): void {
       void playPreview(p.key, p.title, p.thumb, Math.max(a.currentTime, 0.01));
       return;
     }
-    toast(p.kind === 'preview' ? 'This preview can’t be played.' : 'Could not play this file.', 'error');
+    toast(p.kind === 'preview' ? 'This preview can’t be played.' : 'Couldn’t play this file.', 'error');
   });
 
   // The stick this song plays from went away or another one was chosen: the
