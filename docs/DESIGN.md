@@ -28,6 +28,7 @@ All colours are CSS custom properties on `:root` (dark, the default) and
 | Meaning | `--ok` `--warn` `--bad` (+ `-soft`) | Status text, notices, pills. *Info* is the accent |
 | | `--bad-strong` + `--on-bad` | Danger buttons |
 | | `--warn-strong` + `--on-warn` | The warning badge |
+| Scrollbar | `--scrollbar` | The scrollbar thumb (hover: `--text-muted`). Always visible, slim, at least 40px long |
 | Overlay | `--scrim`, `--shadow` | Dialog backdrop. One soft shadow for floating things (menu, dialog, toast) |
 
 Contrast: every text token is at least 4.5:1 (WCAG AA) on `--bg`,
