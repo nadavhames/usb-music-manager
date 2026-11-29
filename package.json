@@ -9,7 +9,7 @@
 		"build:canary": "electrobun build --env=canary",
 		"build:stable": "electrobun build --env=stable",
 		"start": "electrobun dev",
-		"test": "bun test"
+		"test": "bun test && bun test ./tests/isolated/pipeline.ts"
 	},
 	"dependencies": {
 		"electrobun": "2.0.7"

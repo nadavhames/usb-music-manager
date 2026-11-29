@@ -160,7 +160,7 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
       // Damaged file couldn't be removed, or something else took the name meanwhile.
       finalPath = join(dir, await uniqueTarget(dir, `${basename(finalName, extname(finalName))} (new)`));
     }
-    await rename(tmpPath, finalPath);
+    await renameOnStick(tmpPath, finalPath);
     await flushMetadata(finalPath, dir);
     return relativeOnDrive(root, finalPath);
   } catch (e) {
@@ -170,6 +170,23 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
     throw usbFsError(e);
   } finally {
     await input.close().catch(() => {});
+  }
+}
+
+/**
+ * Rename with retries: antivirus and the search indexer briefly hold fresh
+ * files on Windows (EPERM/EBUSY/EACCES). A lock that outlasts the retries
+ * is not a write-protected stick, so it isn't reported as one.
+ */
+async function renameOnStick(from: string, to: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try { await rename(from, to); return; } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      const locked = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      if (!locked) throw e;
+      if (i >= 6) throw new AppError('usb-busy', 'Another program (often antivirus) is holding the song on your USB. The app tries again shortly.', String(e));
+      await Bun.sleep(150 * (i + 1));
+    }
   }
 }
 

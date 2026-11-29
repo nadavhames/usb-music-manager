@@ -11,14 +11,15 @@
  */
 
 import { join } from 'path';
-import { existsSync, readdirSync, renameSync, rmSync } from 'fs';
-import type { YoutubeSearchResult } from '../shared/types';
+import { existsSync, readdirSync, rmSync } from 'fs';
+import { renameRetry } from './store';
+import type { SoundOptions, YoutubeSearchResult } from '../shared/types';
 import { CACHE_DIR, STAGING_DIR, WORK_DIR, ensureDir } from './paths';
-import { acquireTools, type ToolPaths } from './tools';
+import { acquireTools, looksLikeStaleYtdlp, type ToolPaths } from './tools';
 import { runProcess, lastMeaningfulLine } from './proc';
 import { AppError, cancelledError, isCode, type ErrorCode, type ErrorReason } from './errors';
 import { assertSafeUrl, interpretLink, isUrl, youtubeId } from './links';
-import { encodeMp3, parseMeta, META_FIELDS } from './convert';
+import { encodeMp3, parseMeta, META_FIELDS, type TrackMeta } from './convert';
 import { soundOptions } from './data';
 
 /** Flags shared by every invocation. */
@@ -58,6 +59,8 @@ const RULES: [RegExp, ErrorCode, string, ErrorReason?][] = [
   [/getaddrinfo|Failed to resolve|Temporary failure in name resolution|Unable to connect|Network is unreachable|timed out|Connection reset|No route to host|HTTP Error 5\d\d/i, 'network', 'Couldn’t connect. Check your internet connection.'],
   [/Requested format is not available/i, 'video', 'YouTube offers no playable audio for this video right now.', 'no-audio'],
   [/Unsupported URL/i, 'video', 'That link isn’t a YouTube video or playlist.', 'unsupported-url'],
+  // The bundled Python can't load part of itself: antivirus removed a file. Reinstall.
+  [/ImportError|ModuleNotFoundError|Failed to execute script|Error loading Python DLL|\[PYI-\d+:ERROR\]/i, 'tools-not-ready', 'Part of the downloader is damaged. It’s being reinstalled automatically.', 'tool-vanished'],
   [/ffmpeg not found|ffprobe and ffmpeg not found/i, 'tools-not-ready', 'The MP3 converter is still being set up. The song starts by itself when it’s ready.'],
   [/No space left|ENOSPC|disk full/i, 'internal', 'Your computer’s disk is full. Free up some space, then retry.', 'pc-disk-full'],
 ];
@@ -67,6 +70,11 @@ export function classifyFailure(rawStderr: string, fallback = 'Couldn’t downlo
   // Our own progress/print markers are not errors.
   const stderr = rawStderr.split(/\r?\n/).filter(l => !/^UMM(PROG|FILE)/.test(l)).join('\n');
   for (const [re, code, msg, reason] of RULES) if (re.test(stderr)) return new AppError(code, msg, stderr, reason);
+  // yt-dlp's "unable to extract…/please report this issue" family: YouTube
+  // changed and the downloader needs an update (the queue tries that first).
+  if (looksLikeStaleYtdlp(stderr)) {
+    return new AppError('internal', 'YouTube changed something, and the downloader needs an update. The app updates it by itself, then Retry.', stderr, 'downloader-outdated');
+  }
   const line = lastMeaningfulLine(stderr).replace(/^ERROR:\s*/i, '').replace(/^\[[^\]]+\]\s*[\w-]+:\s*/, '');
   return new AppError('video', line || fallback, stderr);
 }
@@ -299,6 +307,9 @@ export function cleanupItemFiles(id: string): void {
 
 /** Remove staging/work folders that no queue item owns (startup). */
 export function sweepOrphans(liveIds: Set<string>): void {
+  // Preview info files are only valid for one run (stream URLs expire); after
+  // a restart nothing references them, so they'd pile up (100s of KB each).
+  try { rmSync(join(CACHE_DIR, 'info'), { recursive: true, force: true }); } catch { /* next start */ }
   for (const root of [WORK_DIR, STAGING_DIR]) {
     let names: string[] = [];
     try { names = readdirSync(root); } catch { continue; }
@@ -306,11 +317,33 @@ export function sweepOrphans(liveIds: Set<string>): void {
   }
 }
 
+/** What the download stage hands to the encode stage (all in WORK_DIR/<id>/). */
+export interface FetchedAudio {
+  id: string;
+  /** YouTube's audio as downloaded (and SponsorBlock-cut). */
+  src: string;
+  thumb: string | null;
+  meta: TrackMeta;
+  /** The options in effect when the download started (the encode uses the same). */
+  sound: SoundOptions;
+}
+
 /**
  * Download + convert to MP3 into STAGING_DIR/<id>/. Returns the MP3 path.
  * Throws an AppError on failure (partial files are removed).
  */
 export async function downloadToStaging(opts: DownloadOptions): Promise<string> {
+  const fetched = await fetchAudio(opts);
+  opts.onProgress('converting', 0);
+  return encodeToStaging(fetched, opts.signal);
+}
+
+/**
+ * Stage 1: download the song's audio with yt-dlp (network-bound). Leaves it
+ * in WORK_DIR/<id>/ for `encodeToStaging`. Throws an AppError on failure
+ * (partial files are removed).
+ */
+export async function fetchAudio(opts: DownloadOptions): Promise<FetchedAudio> {
   const url = assertSafeUrl(opts.youtubeUrl);
   const cached = getCachedPreview(url);
   if (cached) {
@@ -357,13 +390,12 @@ export function downloadOutcome(code: number, stderr: string, hasFile: boolean, 
  * finished MP3 is moved (rename) into STAGING_DIR, so staging never holds a
  * half-written song.
  */
-async function runDownload(opts: DownloadOptions, source: string[], useSponsorBlock = soundOptions().skipNonMusic): Promise<string> {
+async function runDownload(opts: DownloadOptions, source: string[], useSponsorBlock = soundOptions().skipNonMusic): Promise<FetchedAudio> {
   const { id, signal, onProgress } = opts;
   const sound = soundOptions();
   return await withTools(async t => {
     if (!t.ffmpegDir || !t.node) throw notReady();
     cleanupItemFiles(id);
-    const out = ensureDir(stagingDirFor(id));
     const work = ensureDir(workDirFor(id));
     const dl = ensureDir(join(work, 'dl'));
     let stage: 'downloading' | 'converting' = 'downloading';
@@ -426,18 +458,34 @@ async function runDownload(opts: DownloadOptions, source: string[], useSponsorBl
           throw classifyFailure(res.stderrTail);
       }
       if (!downloaded) throw new AppError('internal', 'Couldn’t get the audio for this song.', res.stderrTail);
-
-      // The one MP3 encode (convert.ts), then move it into staging in one rename.
-      if (stage === 'downloading') { stage = 'converting'; onProgress('converting', 0); }
       const thumb = readdirSync(dl).map(n => join(dl, n)).find(p => /\.(jpe?g|png|webp)$/i.test(p) && p !== downloaded) ?? null;
+      return { id, src: downloaded, thumb, meta: parseMeta(metaJson), sound };
+    } catch (e) {
+      cleanupItemFiles(id); // nothing half-done stays in staging
+      throw e;
+    }
+  });
+}
+
+/**
+ * Stage 2: the one MP3 encode (convert.ts, CPU-bound), then move the result
+ * into STAGING_DIR/<id>/ in one rename, so staging never holds a
+ * half-written song. Returns the MP3 path.
+ */
+export async function encodeToStaging(f: FetchedAudio, signal: AbortSignal): Promise<string> {
+  return await withTools(async t => {
+    if (!t.ffmpegDir) throw notReady();
+    try {
+      if (!existsSync(f.src)) throw new AppError('internal', 'Couldn’t get the audio for this song.', `missing ${f.src}`);
+      const work = workDirFor(f.id);
       const encoded = join(work, 'audio.mp3');
-      await encodeMp3({ ffmpegDir: t.ffmpegDir, src: downloaded, thumb, out: encoded, meta: parseMeta(metaJson), sound, signal });
-      const mp3 = join(out, 'audio.mp3');
-      renameSync(encoded, mp3);
+      await encodeMp3({ ffmpegDir: t.ffmpegDir, src: f.src, thumb: f.thumb, out: encoded, meta: f.meta, sound: f.sound, signal });
+      const mp3 = join(ensureDir(stagingDirFor(f.id)), 'audio.mp3');
+      renameRetry(encoded, mp3); // antivirus scans fresh files
       try { rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* swept later */ }
       return mp3;
     } catch (e) {
-      cleanupItemFiles(id); // nothing half-done stays in staging
+      cleanupItemFiles(f.id);
       throw e;
     }
   });

@@ -33,7 +33,8 @@ import { cleanupPartials, deleteFromUsb, ejectDrive } from './usbWriter';
 import { checkUsbHealth, freshVerdict, inspectAudioFile, withTags, VERDICT_VERSION, type HealthResult, type FileVerdicts } from './health';
 import { JsonStore, isObj, num, str } from './store';
 import { LOCAL_DIR } from './paths';
-import { join } from 'path';
+import { basename, extname, join } from 'path';
+import { stat } from 'fs/promises';
 import { repairUsb, formatUsb } from './repair';
 import { settings, backup, applyHistoryFixes, rememberDrive } from './data';
 
@@ -68,7 +69,8 @@ function normalizeVerdicts(raw: unknown): Record<string, FileVerdicts> | null {
 }
 
 /** Health verdicts per stick (most recent 5 sticks). Disposable: losing it only costs a re-check. */
-const verdictStore = new JsonStore<Record<string, FileVerdicts>>(join(LOCAL_DIR, 'health-cache.json'), () => ({}), normalizeVerdicts, 2000);
+// Written at most every 15 s: while songs are copied it changes after every song, and it can be MBs.
+const verdictStore = new JsonStore<Record<string, FileVerdicts>>(join(LOCAL_DIR, 'health-cache.json'), () => ({}), normalizeVerdicts, 15_000);
 function saveVerdicts(driveId: string, v: FileVerdicts): void {
   verdictStore.update(all => {
     delete all[driveId];
@@ -373,8 +375,8 @@ export class UsbController {
     if (fresh.length && fresh.length <= 25) {
       const add: FileVerdicts = {};
       for (const s of fresh) {
-        const { reason, tags } = await inspectAudioFile(join(drive.path, s.relPath), s.size);
-        if (!reason) add[s.relPath.toLowerCase()] = { size: s.size, mtimeMs: s.mtimeMs, reason, tags, v: VERDICT_VERSION };
+        const { reason, tags, gone, readError } = await inspectAudioFile(join(drive.path, s.relPath), s.size);
+        if (!reason && !gone && !readError) add[s.relPath.toLowerCase()] = { size: s.size, mtimeMs: s.mtimeMs, reason, tags, v: VERDICT_VERSION };
       }
       if (Object.keys(add).length) saveVerdicts(drive.id, { ...cached, ...add });
       return withTags(songs, { ...cached, ...add });
@@ -382,14 +384,42 @@ export class UsbController {
     return withTags(songs, cached);
   }
 
-  /** After the app wrote to the stick: refresh free space and the file list. */
-  async afterWrite(): Promise<void> {
+  /** Re-read free space after a write. False if the stick changed meanwhile. */
+  private async refreshSpace(): Promise<boolean> {
     const id = this.drive?.id;
-    if (!id) return;
+    if (!id) return false;
     rememberDrive(id);
     const d = (await detectDrives())?.find(x => x.id === id);
     if (d && this.drive?.id === id) { this.drive = d; this.lastFree = d.freeBytes; }
-    await this.scan();
+    return this.drive?.id === id;
+  }
+
+  /**
+   * A song was just copied: add it to the list (and drop the damaged file it
+   * replaced) instead of rescanning the whole stick after every song, which
+   * on a big stick is thousands of stat() calls and a full list push.
+   */
+  async afterCopy(relPath: string, replaced?: string): Promise<void> {
+    if (!(await this.refreshSpace()) || this.phase !== 'ready') return;
+    try {
+      await this.withUsb('scan', async drive => {
+        const st = await stat(join(drive.path, relPath));
+        const filename = basename(relPath);
+        const song: Song = { id: relPath, filename, relPath, size: st.size, mtimeMs: st.mtimeMs, title: basename(filename, extname(filename)) };
+        const [withTagsRead] = await this.tagged(drive, [song]);
+        const drop = new Set([relPath.toLowerCase(), replaced?.toLowerCase()]);
+        this.songs = [...this.songs.filter(s => !drop.has(s.relPath.toLowerCase())), withTagsRead!];
+        this.songsVersion++;
+      });
+    } catch {
+      await this.scan(); // anything unexpected: the full scan is always right
+    }
+    this.recheckIfUnhealthy();
+  }
+
+  /** A known problem may just have been fixed (a damaged song replaced or deleted): check again. */
+  private recheckIfUnhealthy(): void {
+    if (this.health && this.health.state !== 'ok' && !this.healthAbort) void this.runHealthCheck();
   }
 
   // ── health ─────────────────────────────────────────────────────────────
@@ -398,7 +428,9 @@ export class UsbController {
     yieldLock?: () => Promise<void>, useCache = false): Promise<HealthResult> {
     const res = await checkUsbHealth(drive, songs, scanErrors, backup.get(), settings.get().knownDriveIds ?? [], signal, yieldLock,
       useCache ? verdictStore.get()[drive.id] ?? {} : {});
-    if (!signal.aborted && drive.readable) saveVerdicts(drive.id, res.verdicts);
+    // Pulled out mid-check: reads failed fast and the results describe nothing — don't keep them.
+    const stillThere = !signal.aborted && drive.readable && ((await detectDrives())?.some(d => d.id === drive.id) ?? true);
+    if (stillThere) saveVerdicts(drive.id, res.verdicts);
     if (res.historyFixes.length && !signal.aborted) { applyHistoryFixes(res.historyFixes); this.cb.onHistoryChanged(); }
     return res;
   }
@@ -473,8 +505,9 @@ export class UsbController {
       }
     });
     if (deleted.size) {
-      await this.afterWrite();
+      await this.refreshSpace(); // the list was already updated above
       this.cb.onSpaceFreed();
+      this.recheckIfUnhealthy();
     }
     if (!deleted.size && firstError !== undefined) throw firstError;
     return deleted.size;

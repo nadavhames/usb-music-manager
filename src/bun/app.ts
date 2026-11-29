@@ -29,6 +29,7 @@ import { getToolsStatus, onToolsStatus, runToolMaintenance, stopToolMaintenance 
 import { boostSelf } from './winapi';
 import { releaseInstanceLock, watchFocusRequests } from './instance';
 import { waitUntil } from './retry';
+import { AppError } from './errors';
 import { initQueue, getQueue, addToQueue, kick, retryParked, stopAll } from './queue';
 
 // --------------------------------------------------------------------------
@@ -67,12 +68,15 @@ const win = new BrowserWindow({
   frame: { width: 1000, height: 680 },
   rpc: createAppRpc({
     usb, usbPush, usbOps,
-    fileServer: startFileServer(() => usb.writableDrive()?.path ?? null),
+    // readyPath, not writableDrive: songs on a locked (read-only) stick play too.
+    fileServer: startFileServer(() => usb.readyPath()),
     historyChanged: () => send(s => s.backupChanged({})),
     updateAvailable: version => send(s => s.updateAvailable({ version })),
     prepareForRestart: async () => {
       // Never restart in the middle of writing a song to the stick (or ejecting, repairing, formatting).
-      await waitUntil(() => !usb.isCopying() && usbOps.current === null, 5 * 60_000, 300);
+      const idle = await waitUntil(() => !usb.isCopying() && usbOps.current === null, 5 * 60_000, 300);
+      // A repair or format can take longer: never cut it off; the user updates afterwards.
+      if (!idle) throw new AppError('usb-busy', 'The USB is still being repaired or formatted. Update again when it finishes.');
       shutdownWork();
     },
     closeNow: () => { forceClose = true; win.close(); },

@@ -62,9 +62,12 @@ function hasMp3Sync(b: Buffer): boolean {
 }
 const allZero = (b: Buffer) => b.length > 0 && b.every(x => x === 0);
 
-const READ_ERROR = /read error|cannot be opened/;
-/** A reason that is about reading the stick, not about the file's content. */
-const isReadError = (reason: string) => READ_ERROR.test(reason);
+/**
+ * The result of checking one file. `readError`: the USB couldn't be read
+ * (not a fact about the file's content: never cached). `gone`: the file was
+ * deleted since the scan (not a problem at all).
+ */
+export interface FileCheck { reason: string | null; tags?: SongTags; readError?: boolean; gone?: boolean }
 
 /** Returns a reason string if the file looks broken, else null. */
 export async function checkAudioFile(path: string, size: number): Promise<string | null> {
@@ -79,11 +82,14 @@ const MAX_TAG_READ = 64 * 1024;
  * bytes the check reads anyway (the first 4 KB and the last 16 KB); only an
  * MP3 whose tag puts a big picture before the text gets one more read.
  */
-export async function inspectAudioFile(path: string, size: number): Promise<{ reason: string | null; tags?: SongTags }> {
+export async function inspectAudioFile(path: string, size: number): Promise<FileCheck> {
   if (size === 0) return { reason: 'the file is empty' };
   if (size < 16 * 1024) return { reason: 'the file is too small to be a song' };
   let fh;
-  try { fh = await open(path, 'r'); } catch { return { reason: 'the file can’t be opened' }; }
+  try { fh = await open(path, 'r'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { reason: null, gone: true };
+    return { reason: 'the file can’t be opened (read error)', readError: true };
+  }
   try {
     const head = await readAt(fh, 0, 4096);
     if (head.length < 16) return { reason: 'the file can’t be read' };
@@ -119,7 +125,7 @@ export async function inspectAudioFile(path: string, size: number): Promise<{ re
     }
     return { reason: null, tags: ext === '.mp3' ? mergeTags(v2, parseId3v1(tail)) : undefined };
   } catch {
-    return { reason: 'read error (the USB may be damaged)' };
+    return { reason: 'read error (the USB may be damaged)', readError: true };
   } finally {
     await fh.close().catch(() => {});
   }
@@ -250,22 +256,23 @@ export async function checkUsbHealth(
     if (signal.aborted) break;
     if (i % 16 === 0) { await yieldLock(); if (signal.aborted) break; }
     const batch = songs.slice(i, i + CONC);
-    const reasons = await Promise.all(batch.map(async s => {
+    const checks = await Promise.all(batch.map(async (s): Promise<FileCheck> => {
       const key = s.relPath.toLowerCase();
       const prev = freshVerdict(cached, s);
-      const { reason: r, tags } = prev ?? await inspectAudioFile(join(root, s.relPath), s.size);
+      const c: FileCheck = prev ?? await inspectAudioFile(join(root, s.relPath), s.size);
+      if (c.gone) return c; // deleted since the scan
       // Read errors are not a property of the file — don't remember them.
-      if (!r || !isReadError(r)) verdicts[key] = { size: s.size, mtimeMs: s.mtimeMs, reason: r, tags, v: VERDICT_VERSION };
-      if (r) return r;
+      if (!c.readError) verdicts[key] = { size: s.size, mtimeMs: s.mtimeMs, reason: c.reason, tags: c.tags, v: VERDICT_VERSION };
+      if (c.reason) return c;
       // Its .webm source is still there: conversion may have been cut short.
       // Only flagged when we can re-download it, and repair replaces it only
       // after the fresh copy is safely on the stick.
-      return possiblyIncomplete.has(key) ? 'may be incomplete (its conversion was interrupted)' : null;
+      return possiblyIncomplete.has(key) ? { reason: 'may be incomplete (its conversion was interrupted)' } : c;
     }));
     batch.forEach((s, j) => {
-      const reason = reasons[j];
+      const { reason, readError } = checks[j]!;
       if (!reason) return;
-      if (isReadError(reason)) fsErrors = true;
+      if (readError) fsErrors = true;
       const h = historyFor(s.relPath.toLowerCase());
       damaged.push({ relPath: s.relPath, reason, historyId: h?.id, title: h?.title ?? s.title });
     });

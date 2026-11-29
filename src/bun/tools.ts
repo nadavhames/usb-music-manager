@@ -32,11 +32,11 @@
  *    Node has no upper version limit, sandboxes the scripts, and is fast.
  */
 
-import { existsSync, readdirSync, rmSync, mkdirSync, renameSync } from 'fs';
+import { existsSync, readdirSync, rmSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import type { ToolName, ToolState, ToolsStatus } from '../shared/types';
 import { IS_WIN, TOOLS_DIR, DATA_DIR, ensureDir } from './paths';
-import { JsonStore, isObj, num, str, safeUnlink } from './store';
+import { JsonStore, isObj, num, str, safeUnlink, renameRetry } from './store';
 import { extractZip } from './zip';
 import { runProcess, findOnPath, chunks } from './proc';
 import { recordIncident } from './incidents';
@@ -365,14 +365,24 @@ async function download(url: string, dest: string, onProgress: (pct: number) => 
   }
 }
 
-async function install(spec: ToolSpec, asset: Asset, onProgress: (pct: number) => void): Promise<ToolRecord> {
+/** Does the installed tool still start? (Antivirus can remove a DLL and leave the .exe.) */
+async function selfTest(spec: ToolSpec, exe: string): Promise<boolean> {
+  if (!existsSync(exe)) return false;
+  try {
+    const res = await runProcess([exe, ...spec.versionArgs], { timeoutMs: 60_000 });
+    return res.code === 0 && !!spec.parseVersion(res.stdout || res.stderrTail);
+  } catch { return false; }
+}
+
+/** `repair`: reinstall the same version into a fresh folder (the current one may be in use). */
+async function install(spec: ToolSpec, asset: Asset, onProgress: (pct: number) => void, repair = false): Promise<ToolRecord> {
   const archive = join(ensureDir(join(TOOLS_DIR, '.download')), `${asset.name}.part`);
   safeUnlink(archive);
   try {
     const actual = await download(asset.url, archive, pct => onProgress(Math.round(pct * 0.9)));
     if (actual !== asset.sha256) throw new Error('Downloaded file failed checksum verification');
 
-    const dir = join(TOOLS_DIR, spec.name, asset.sha256.slice(0, 12));
+    const dir = join(TOOLS_DIR, spec.name, asset.sha256.slice(0, 12) + (repair ? `-${Date.now().toString(36)}` : ''));
     const staging = `${dir}.unpacking`;
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(staging, { recursive: true });
@@ -391,7 +401,7 @@ async function install(spec: ToolSpec, asset: Asset, onProgress: (pct: number) =
       if (!version) throw new Error(`${spec.name} failed its self-test`);
 
       rmSync(dir, { recursive: true, force: true });
-      renameSync(staging, dir);
+      renameRetry(staging, dir); // the exe just ran for the self-test; antivirus may still hold it
       onProgress(100);
       const now = Date.now();
       return { exe: join(dir, spec.exeRel), dir, sha256: asset.sha256, version, installedAt: now, checkedAt: now };
@@ -468,14 +478,18 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
     const asset = await spec.latest(timeoutMs);
     if (!asset) throw new Error('Not available for this computer. Install it yourself and restart the app.');
 
-    if (haveManaged && rec!.sha256 === asset.sha256) {
+    // Same version as installed. A forced check (repair, "Check now") also
+    // makes sure it still starts, and reinstalls it if not.
+    const broken = haveManaged && rec!.sha256 === asset.sha256 && opts.force && !(await selfTest(spec, rec!.exe));
+    if (broken) console.warn(`[tools] ${name} no longer starts — reinstalling the same version`);
+    if (haveManaged && rec!.sha256 === asset.sha256 && !broken) {
       const now = Date.now();
       manifest.update(m => { m.tools[name]!.checkedAt = now; });
       setStatus(name, 'ready', { version: rec!.version, checkedAt: now, source: 'managed' });
       return 'up-to-date';
     }
 
-    const fresh = await install(spec, asset, pct => { if (!working) setProgress(name, pct); });
+    const fresh = await install(spec, asset, pct => { if (!working) setProgress(name, pct); }, broken === true);
     manifest.update(m => { m.tools[name] = fresh; }, { immediate: true });
     setStatus(name, 'ready', { version: fresh.version, checkedAt: fresh.checkedAt, source: 'managed' });
     console.log(`[tools] ${name} ${fresh.version} installed → ${fresh.dir}`);
@@ -594,7 +608,7 @@ export async function healAfterFailure(stderr: string): Promise<boolean> {
 export function looksLikeStaleYtdlp(stderr: string): boolean {
   // Deliberately NOT "Sign in to confirm your age / you're not a bot": those
   // are about the video or the network, and a new yt-dlp doesn't fix them.
-  return /unable to extract|nsig|signature|player response|HTTP Error 403|Requested format is not available|Precondition check failed|n challenge|PO Token|please report this issue|update to the latest version|yt-dlp -U/i
+  return /unable to extract|nsig|signature|player response|HTTP Error 403|Requested format is not available|Precondition check failed|n challenge|PO Token|please report this issue|update to the latest version|yt-dlp -U|Only images are available/i
     .test(stderr);
 }
 

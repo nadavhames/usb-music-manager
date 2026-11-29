@@ -25,12 +25,13 @@ import { join } from 'path';
 import type { QueueItem, QueueStatus } from '../shared/types';
 import { DATA_DIR } from './paths';
 import { JsonStore, isObj, num, str } from './store';
-import { AppError, cancelledError, isCode } from './errors';
+import { AppError, cancelledError, isCode, VIDEO_REASONS } from './errors';
 import { recordIncident, reportProblem } from './incidents';
 import { addToBackup } from './data';
 import { videoKey } from './links';
 import { Backoff } from './retry';
-import { downloadToStaging, findStagedFile, cleanupItemFiles, sweepOrphans } from './ytdlp';
+import { fetchAudio, encodeToStaging, findStagedFile, cleanupItemFiles, sweepOrphans, type FetchedAudio } from './ytdlp';
+import { cpus, freemem, totalmem } from 'os';
 import { healAfterFailure, getToolsStatus, ensureFreshYtdlp, runToolMaintenance, ensureTool } from './tools';
 import { detectDrives } from './usb';
 import { copyToUsb, cleanTitle } from './usbWriter';
@@ -343,14 +344,44 @@ export function retryParked(): void {
 export function stopAll(): void {
   stopped = true;
   for (const c of controllers.values()) c.abort();
+  wakeDownloader();
   for (const t of timers.values()) clearTimeout(t);
   timers.clear();
   store.flush();
 }
 
 // --------------------------------------------------------------------------
-// Stage 1: download + convert (local disk only)
+// Stage 1: download, then convert (local disk only)
+//
+// Downloading mostly waits on the network; converting (convert.ts) mostly
+// uses the CPU. On a PC that can afford both tools at once, the next song
+// downloads while the current one converts — a long playlist finishes
+// noticeably sooner, and YouTube still sees one download at a time. On a
+// single-core or low-memory PC (or when free memory is low right now) each
+// song is converted before the next download starts, as before.
 // --------------------------------------------------------------------------
+
+const GB = 1024 ** 3;
+export const OVERLAP = cpus().length >= 2 && totalmem() >= 3 * GB;
+/** yt-dlp + Node.js + ffmpeg together need roughly this much on top of the app. */
+const OVERLAP_MIN_FREE = 700 * 1024 ** 2;
+console.log(`[queue] ${OVERLAP ? 'download/convert overlap on' : 'one song at a time'} (${cpus().length} cores, ${(totalmem() / GB).toFixed(1)} GB RAM)`);
+
+interface Fetched { item: QueueItem; audio: FetchedAudio; ctrl: AbortController }
+/** Downloaded, waiting for the converter (at most one: the download stage waits for room). */
+const toEncode: Fetched[] = [];
+let encodeBusy = false;
+/** The converter hit a tool problem: let the download stage stop after its current song. */
+let haltDownloads = false;
+let downloaderWaiting: (() => void)[] = [];
+function wakeDownloader(): void { for (const f of downloaderWaiting.splice(0)) f(); }
+
+/** Before the next download: wait until the converter has room (and, if memory is short, is idle). */
+async function encodeRoom(): Promise<void> {
+  while (!stopped && (toEncode.length >= 1 || (encodeBusy && freemem() < OVERLAP_MIN_FREE))) {
+    await new Promise<void>(r => downloaderWaiting.push(r));
+  }
+}
 
 let downloadRunning = false;
 
@@ -366,8 +397,11 @@ async function runDownloads(): Promise<void> {
     if (!getToolsStatus().ready) return; // we're kicked again when tools become ready
     await ensureFreshYtdlp();             // diligent: never start a batch on a stale yt-dlp
 
-    for (let item = nextPending(); item; item = nextPending()) {
-      if (stopped || !getToolsStatus().ready) break;
+    haltDownloads = false;
+    for (;;) {
+      if (OVERLAP) await encodeRoom();
+      const item = nextPending();
+      if (!item || stopped || haltDownloads || !getToolsStatus().ready) break;
       const outcome = await downloadOne(item);
       if (outcome === 'stop') break;
     }
@@ -399,9 +433,10 @@ const nextPending = () => queue.find(i => i.status === 'pending');
 async function downloadOne(item: QueueItem): Promise<'next' | 'stop'> {
   const ctrl = new AbortController();
   controllers.set(item.id, ctrl);
+  let handedOff = false;
   transition(item, 'downloading', { progress: 0, error: undefined, errorDetail: undefined });
   try {
-    await downloadToStaging({
+    const audio = await fetchAudio({
       id: item.id, youtubeUrl: item.youtubeUrl, signal: ctrl.signal,
       onProgress: (stage, pct, note) => {
         if (ctrl.signal.aborted || !isLive(item)) return;
@@ -409,8 +444,29 @@ async function downloadOne(item: QueueItem): Promise<'next' | 'stop'> {
         else progress(item, pct, note);
       },
     });
-    if (ctrl.signal.aborted || !isLive(item)) return 'next';
+    if (ctrl.signal.aborted || !isLive(item)) { cleanupItemFiles(item.id); return 'next'; }
     offlineBackoff.reset(); // the connection works: a later outage starts at the short pause again
+    if (item.status === 'downloading') transition(item, 'converting', { progress: 0, progressNote: undefined });
+    handedOff = true;
+    const job = { item, audio, ctrl };
+    if (!OVERLAP) return await encodeOne(job);
+    toEncode.push(job);
+    void runEncodes();
+    return 'next';
+  } catch (err) {
+    if (ctrl.signal.aborted || !isLive(item)) return 'next';
+    return await onDownloadError(item, err);
+  } finally {
+    if (!handedOff) controllers.delete(item.id);
+  }
+}
+
+/** Stage 1b: convert one downloaded song and stage it for the USB. */
+async function encodeOne({ item, audio, ctrl }: Fetched): Promise<'next' | 'stop'> {
+  try {
+    if (ctrl.signal.aborted || !isLive(item)) { cleanupItemFiles(item.id); return 'next'; }
+    await encodeToStaging(audio, ctrl.signal);
+    if (ctrl.signal.aborted || !isLive(item)) return 'next';
     transition(item, 'waiting-usb', { progress: 0 });
     void runCopies();
     return 'next';
@@ -419,6 +475,22 @@ async function downloadOne(item: QueueItem): Promise<'next' | 'stop'> {
     return await onDownloadError(item, err);
   } finally {
     controllers.delete(item.id);
+  }
+}
+
+/** The converter: one song at a time, in the order they were downloaded. */
+async function runEncodes(): Promise<void> {
+  if (encodeBusy) return;
+  encodeBusy = true;
+  try {
+    for (let job = toEncode.shift(); job; job = toEncode.shift()) {
+      wakeDownloader(); // room for the next download
+      if (stopped) { controllers.delete(job.item.id); continue; } // resumes at the next launch
+      if ((await encodeOne(job)) === 'stop') haltDownloads = true;
+    }
+  } finally {
+    encodeBusy = false;
+    wakeDownloader();
   }
 }
 
@@ -440,7 +512,12 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
     transition(item, 'pending', { progress: 0 });
     // Wake the worker afterwards: a repair that leaves the tools "ready"
     // throughout (an update, not an install) would otherwise never kick it.
-    void (n === 2 ? ensureTool('ffmpeg', { force: true }).then(() => runToolMaintenance()) : runToolMaintenance()).then(kick);
+    // Second time: force a check of both tools; a tool that no longer starts
+    // (antivirus removed one of its files) is reinstalled even at the same version.
+    const repairs = n === 2
+      ? Promise.all([ensureTool('ytdlp', { force: true }), ensureTool('ffmpeg', { force: true })]).then(() => runToolMaintenance())
+      : runToolMaintenance();
+    void repairs.then(kick);
     return 'stop';
   }
 
@@ -450,7 +527,9 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
 
   // Self-heal: YouTube changed → update yt-dlp right now and retry once.
   // Never for problems with the video itself (private, age-restricted…) or network.
-  if (n === 1 && !isCode(err, 'video', 'network') && (await healAfterFailure(detail))) {
+  // (healAfterFailure itself only acts on yt-dlp's "I'm outdated" errors.)
+  const aboutTheVideo = err instanceof AppError && !!err.reason && VIDEO_REASONS.has(err.reason);
+  if (n === 1 && !aboutTheVideo && !isCode(err, 'network') && (await healAfterFailure(detail))) {
     if (!stillMine()) return 'next';
     console.log(`[queue] yt-dlp updated after a failure — retrying "${item.title}"`);
     transition(item, 'pending', { progress: 0 });
@@ -503,6 +582,7 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
 
   const ctrl = new AbortController();
   controllers.set(item.id, ctrl);
+  let replaced: string | undefined;
   try {
     const filename = await usb.withUsb('copy', async (drive, removed) => {
       // It may have been cancelled/removed while we waited for the lock.
@@ -511,6 +591,7 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
       const both = AbortSignal.any([ctrl.signal, removed]);
       // A repair replacement only applies to the stick it was found on.
       const replaceRelPath = item.replaceRelPath && (!item.replaceDriveId || item.replaceDriveId === drive.id) ? item.replaceRelPath : undefined;
+      replaced = replaceRelPath;
       return await copyToUsb({
         src, drive, title: item.title, replaceRelPath,
         signal: both, onProgress: pct => progress(item, pct),
@@ -524,7 +605,7 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
     if (isLive(item)) transition(item, 'complete', { progress: 100, usbFilename: filename, error: undefined, waitReason: undefined, replaceRelPath: undefined });
     cleanupItemFiles(item.id);
     scheduleAutoRemove(item.id);
-    void usb.afterWrite();
+    void usb.afterCopy(filename, replaced);
     return 'next';
   } catch (err) {
     if (!isLive(item)) return 'next';
