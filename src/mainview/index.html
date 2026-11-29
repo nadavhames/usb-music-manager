@@ -194,15 +194,31 @@
           </div>
 
           <div class="settings-section">
+            <h2>Something not working?</h2>
+            <div class="setting-row">
+              <div>
+                <div>Tell whoever helps you the <b>code</b> shown next to the problem (like <code>D22-7KQ4</code>)</div>
+                <div class="hint">Or copy a full report and paste it into an email or message.</div>
+              </div>
+              <div class="toggle-group">
+                <button class="btn btn-primary btn-sm" id="email-report-btn" hidden>Email the developer</button>
+                <button class="btn btn-ghost btn-sm" id="copy-report-btn">Copy problem report</button>
+              </div>
+            </div>
+            <div class="setting-actions">
+              <button class="link-btn" id="save-report-btn">Save report to Desktop</button>
+              <button class="link-btn" id="github-report-btn">Report on GitHub…</button>
+              <button class="link-btn" id="open-logs-btn">Open logs folder</button>
+            </div>
+          </div>
+          <div class="settings-section">
             <h2>About</h2>
             <div class="setting-row">
               <span>USB Music Manager <code id="app-version">–</code></span>
-              <div class="toggle-group">
-                <button class="btn btn-ghost btn-sm" id="check-app-update-btn">Check for updates</button>
-                <button class="link-btn" id="open-logs-btn" title="Helps find out what went wrong if something isn’t working">Open logs</button>
-              </div>
+              <button class="btn btn-ghost btn-sm" id="check-app-update-btn">Check for updates</button>
             </div>
           </div>
+
         </div>
       </section>
     </main>

@@ -35,6 +35,13 @@ export default {
 	},
 	runtime: {
 		exitOnLastWindowClosed: true,
+		// Problem reports (Settings → "Something not working?"). Set these as
+		// environment variables / CI secrets when building — never commit them
+		// (this repository is public). Both are optional.
+		//   USB_MUSIC_SUPPORT_EMAIL  → "Email the developer" opens the user's mail app addressed to you
+		//   USB_MUSIC_REPORT_KEY     → Web3Forms access key: sends the report straight to that email
+		supportEmail: process.env["USB_MUSIC_SUPPORT_EMAIL"] ?? "",
+		reportFormKey: process.env["USB_MUSIC_REPORT_KEY"] ?? "",
 	},
 	release: {
 		baseUrl: "https://github.com/nadavhames/usb-music-manager/releases/latest/download",

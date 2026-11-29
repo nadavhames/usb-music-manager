@@ -26,6 +26,7 @@ import type { QueueItem, QueueStatus } from '../shared/types';
 import { DATA_DIR } from './paths';
 import { JsonStore, isObj, num, str } from './store';
 import { AppError, isCode, userMessage } from './errors';
+import { recordIncident } from './incidents';
 import { addToBackup, videoKey } from './data';
 import { downloadToStaging, findStagedFile, cleanupItemFiles, sweepOrphans } from './ytdlp';
 import { healAfterFailure, getToolsStatus, ensureFreshYtdlp, runToolMaintenance, ensureTool } from './tools';
@@ -71,6 +72,7 @@ function normalizeQueue(raw: unknown): QueueItem[] | null {
       error: str(r['error']),
       errorDetail: str(r['errorDetail']),
       usbFilename: str(r['usbFilename']),
+      incident: str(r['incident']),
       replaceRelPath: str(r['replaceRelPath']),
       replaceDriveId: str(r['replaceDriveId']),
       addedAt: num(r['addedAt']) ?? Date.now(),
@@ -185,7 +187,7 @@ export function retryAllFailed(): number {
     if (i.status !== 'error') continue;
     attempts.delete(i.id);
     toolFailures.delete(i.id);
-    Object.assign(i, { status: findStagedFile(i.id) ? 'waiting-usb' : 'pending', progress: 0, error: undefined, errorDetail: undefined });
+    Object.assign(i, { status: findStagedFile(i.id) ? 'waiting-usb' : 'pending', progress: 0, error: undefined, errorDetail: undefined, incident: undefined });
     n++;
   }
   if (n) { notify(); kick(); }
@@ -249,7 +251,7 @@ export function retryQueueItem(id: string): void {
   const item = queue.find(i => i.id === id);
   if (!item || (item.status !== 'error' && item.status !== 'cancelled')) return;
   attempts.delete(id);
-  transition(item, findStagedFile(id) ? 'waiting-usb' : 'pending', { progress: 0, error: undefined, errorDetail: undefined });
+  transition(item, findStagedFile(id) ? 'waiting-usb' : 'pending', { progress: 0, error: undefined, errorDetail: undefined, incident: undefined });
   kick();
 }
 
@@ -376,7 +378,9 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
     const n = (toolFailures.get(item.id) ?? 0) + 1;
     toolFailures.set(item.id, n);
     if (n >= 3) {
-      transition(item, 'error', { progress: 0, error: 'The downloader’s components are damaged or blocked (often by antivirus). Open Settings → “Check for updates now”, then Retry.', errorDetail: err.detail });
+      const msg = 'The downloader’s components are damaged or blocked (often by antivirus). Open Settings → “Check now”, then Retry.';
+      const incident = recordIncident('D', new AppError('tools-not-ready', msg, err.detail, 'tool-vanished'), { song: item.title, url: item.youtubeUrl });
+      transition(item, 'error', { progress: 0, error: msg, errorDetail: err.detail, incident });
       return 'next';
     }
     transition(item, 'pending', { progress: 0 });
@@ -404,7 +408,9 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
     pauseForNetwork();
     return 'stop';
   }
-  transition(item, 'error', { progress: 0, error: userMessage(err, 'download'), errorDetail: detail.slice(-4000) });
+  const shown = userMessage(err, 'download');
+  const incident = recordIncident('D', err, { song: item.title, url: item.youtubeUrl, attempt: n }, shown);
+  transition(item, 'error', { progress: 0, error: shown, errorDetail: detail.slice(-4000), incident });
   return 'next';
 }
 
@@ -492,7 +498,10 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
       transition(item, 'waiting-usb', { progress: 0, error: err.message });
       return 'stop';
     }
-    transition(item, 'error', { progress: 0, error: userMessage(err, 'copy to USB'), errorDetail: err instanceof AppError ? err.detail : String(err) });
+    const shown = userMessage(err, 'copy to USB');
+    const d = deps!.usb.writableDrive();
+    const incident = recordIncident('C', err, { song: item.title, fs: d?.fsType, free: d?.freeBytes, replace: item.replaceRelPath }, shown);
+    transition(item, 'error', { progress: 0, error: shown, errorDetail: err instanceof AppError ? err.detail : String(err), incident });
     return 'next';
   } finally {
     controllers.delete(item.id);

@@ -47,6 +47,11 @@ jobs:
 
       - name: Build app
         shell: pwsh
+        # Optional problem-report contact, from repository secrets (never commit them):
+        #   Settings → Secrets and variables → Actions → New repository secret
+        env:
+          USB_MUSIC_SUPPORT_EMAIL: ${{ secrets.USB_MUSIC_SUPPORT_EMAIL }}
+          USB_MUSIC_REPORT_KEY: ${{ secrets.USB_MUSIC_REPORT_KEY }}
         run: bun run build:${{ steps.build-env.outputs.env }}
 
       - name: Create Release
