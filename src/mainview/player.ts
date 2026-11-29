@@ -122,9 +122,10 @@ function renderAddButton(): void {
 export function initPlayer(): void {
   const a = audio();
   el('player-close').addEventListener('click', stopPlayer);
-  el('player-add-btn').addEventListener('click', () => {
+  const add = el<HTMLButtonElement>('player-add-btn');
+  add.addEventListener('click', () => {
     const p = state.player;
-    if (p.kind === 'preview') void addSongs([{ url: p.key, title: p.title, thumbnail: p.thumb }]);
+    if (p.kind === 'preview') void addSongs([{ url: p.key, title: p.title, thumbnail: p.thumb }], add).then(() => schedule(renderAddButton));
   });
   a.addEventListener('ended', () => {
     if (state.player.kind !== 'usb') return;

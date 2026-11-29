@@ -67,6 +67,7 @@ export class VirtualList<T> {
       const item = this.items[i]!;
       rows.push({ key: this.keyOf(item), html: this.renderRow(item) });
     }
-    reconcile(this.win, rows);
+    // A row that only scrolled out of view isn't "gone": focus doesn't jump for it.
+    reconcile(this.win, rows, k => !this.items.some(item => this.keyOf(item) === k));
   }
 }

@@ -13,6 +13,7 @@ import { fillIcons } from './icons';
 import { isView, renderCurrent, showView } from './nav';
 import { initPlayer } from './player';
 import { initReportChips } from './report';
+import { initSetup } from './setup';
 import { initSidebar, renderSidebar } from './sidebar';
 import { loadPref, setQueue, setTools, setUsb, state } from './store';
 import { toast } from './ui';
@@ -62,7 +63,7 @@ function bindGlobalEvents(): void {
     if (document.visibilityState === 'visible') { renderCurrent(); renderSidebar(); }
   });
 
-  // Back online: retry a failed first-time setup and paused downloads right away.
+  // Back online: retry a failed tool setup and paused downloads right away.
   window.addEventListener('online', () => {
     if (state.tools?.tools.some(t => t.status === 'error')) void api.checkTools().catch(() => {});
     void api.resumeDownloads().catch(() => {});
@@ -87,6 +88,7 @@ function boot(): void {
   fillIcons();
   applyTheme();
   initBanners();
+  initSetup();
   initSidebar();
   initPlayer();
   initReportChips();

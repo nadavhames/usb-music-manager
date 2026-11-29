@@ -17,8 +17,7 @@ import { reportProblem, type Area, type IncidentContext } from './incidents';
 import { settings, soundOptions, backup, getBackupList, removeFromBackup, findBackup, exportHistoryTo, importHistoryFrom } from './data';
 import { LOG_DIR, userFolder } from './paths';
 import { flushLog } from './log';
-import { sanitizeFilename } from './usbWriter';
-import { titleFileNames } from './health';
+import { matchHistoryToFiles } from './health';
 import type { UsbController } from './usbController';
 import type { UsbOperations, UsbStatusPush } from './usbBridge';
 import { previewPath, type FileServer } from './fileServer';
@@ -114,14 +113,13 @@ export function createAppRpc(ctx: RpcContext) {
         getBackupList: () => getBackupList(),
         removeFromBackup: ({ id }) => { removeFromBackup(id); return ok; },
         restoreFromBackup({ ids }) {
-          const onUsb = new Set(usb.getSongs().map(s => s.relPath.toLowerCase()));
           const wanted = findBackup(ids);
-          // Match every name a song could have on the stick (incl. the old app's naming).
-          const present = (b: { filename: string; title: string }) =>
-            [b.filename, ...titleFileNames(b.title), `Music/${sanitizeFilename(b.title)}.mp3`]
-              .some(n => onUsb.has(n.toLowerCase()));
+          // The same two-pass matching as the health check (and the window): two
+          // songs with the same title can't both count as the one file on the stick.
+          const { missing } = matchHistoryToFiles(backup.get(), usb.getSongs().map(s => s.relPath));
+          const missingIds = new Set(missing.map(b => b.id));
           const items = wanted
-            .filter(s => !present(s))
+            .filter(s => missingIds.has(s.id))
             .map(s => ({ url: s.youtubeUrl, title: s.title, thumbnail: s.thumbnail }));
           const res = addToQueue(items);
           return { added: res.added, skipped: res.skipped + (wanted.length - items.length) };

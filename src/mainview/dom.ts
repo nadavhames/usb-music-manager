@@ -63,33 +63,89 @@ function fromHtml(html: string, key: string): HTMLElement {
   return node;
 }
 
+// ── Keyboard focus across redraws ──
+//
+// The browser drops focus from a button that becomes disabled (busy, see
+// `run`), so "the row had focus" would be forgotten by the time the row is
+// redrawn. Such a control is remembered until focus lands anywhere else.
+
+let parked: HTMLElement | null = null;
+document.addEventListener('focusout', e => {
+  const t = e.target as HTMLButtonElement;
+  parked = t.disabled && !e.relatedTarget ? t : null;
+}, true);
+document.addEventListener('focusin', () => { parked = null; }, true);
+document.addEventListener('pointerdown', () => { parked = null; }, true); // clicked somewhere else since
+
+/** What has keyboard focus, counting a control that lost it only because it was disabled. */
+function focusedNow(): HTMLElement | null {
+  const a = document.activeElement as HTMLElement | null;
+  if (a && a !== document.body) return a;
+  return parked?.isConnected ? parked : null;
+}
+
+/** A busy button is usable again: give it back the focus it lost when it was disabled. */
+export function refocus(button: HTMLElement): void {
+  if (parked === button && button.isConnected && (!document.activeElement || document.activeElement === document.body)) button.focus({ preventScroll: true });
+}
+
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]):not([tabindex="-1"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Keyboard focus that was inside a row goes back into `row`: to the control
+ * with the same `data-action` if it's still there (e.g. "Add to USB" again),
+ * else the row's first control (Retry became Cancel, Add became a pill), else
+ * the row itself.
+ */
+function focusInRow(row: HTMLElement, action: string | undefined): void {
+  let target = action ? row.querySelector<HTMLElement>(`[data-action="${action}"]:not([disabled])`) : null;
+  target ??= row.matches(FOCUSABLE) ? row : row.querySelector<HTMLElement>(FOCUSABLE);
+  if (!target) { row.tabIndex = -1; target = row; }
+  target.focus({ preventScroll: true });
+}
+
 /** Replace a row with fresh HTML, keeping its keyboard focus and decoded thumbnail. */
 export function replaceRow(old: HTMLElement, html: string, key: string): HTMLElement {
   const fresh = fromHtml(html, key);
   const oldImg = old.querySelector<HTMLImageElement>('img.row-thumb');
   const newImg = fresh.querySelector<HTMLImageElement>('img.row-thumb');
   if (oldImg && newImg && oldImg.getAttribute('src') === newImg.getAttribute('src')) newImg.replaceWith(oldImg);
-  const active = document.activeElement as HTMLElement | null;
+  const active = focusedNow();
   const rowFocused = active === old;
-  const focused = active && !rowFocused && old.contains(active) ? active.dataset['action'] : undefined;
+  const inside = !!active && !rowFocused && old.contains(active);
   old.replaceWith(fresh);
   if (rowFocused) fresh.focus(); // e.g. ticking songs with the keyboard
-  else if (focused) fresh.querySelector<HTMLElement>(`[data-action="${focused}"]`)?.focus();
+  else if (inside) focusInRow(fresh, active.dataset['action']);
   return fresh;
 }
 
-/** Make `host`'s children match `rows` (by key), touching only what changed. */
-export function reconcile(host: HTMLElement, rows: Row[]): void {
+/**
+ * Make `host`'s children match `rows` (by key), touching only what changed.
+ * If the row with keyboard focus goes away, focus moves to the next row (else
+ * the previous one). `isGone` says whether a dropped key really left the list
+ * (a virtual list also drops rows that merely scrolled out of view).
+ */
+export function reconcile(host: HTMLElement, rows: Row[], isGone: (key: string) => boolean = () => true): void {
   htmlCache.delete(host); // its content is now managed row by row
   const wanted = new Set<string>();
   for (const r of rows) wanted.add(r.key);
   // Drop rows that are gone *first*, so rows that stay are already in place
   // (scrolling by one row must not move the other 30).
   const existing = new Map<string, HTMLElement>();
-  for (const c of Array.from(host.children) as HTMLElement[]) {
+  const before = Array.from(host.children) as HTMLElement[];
+  const active = focusedNow();
+  let refocus: { key: string; action: string | undefined } | null = null;
+  before.forEach((c, i) => {
     const k = c.dataset['k'];
-    if (k !== undefined && wanted.has(k) && !existing.has(k)) existing.set(k, c); else c.remove();
-  }
+    if (k !== undefined && wanted.has(k) && !existing.has(k)) { existing.set(k, c); return; }
+    if (active && c.contains(active) && k !== undefined && isGone(k)) {
+      // The next row that stays, else the previous one.
+      const stays = (n: HTMLElement | undefined): boolean => !!n?.dataset['k'] && wanted.has(n.dataset['k']);
+      const next = before.slice(i + 1).find(stays) ?? before.slice(0, i).reverse().find(stays);
+      if (next) refocus = { key: next.dataset['k']!, action: active === c ? undefined : active.dataset['action'] };
+    }
+    c.remove();
+  });
   let i = 0;
   for (const { key, html } of rows) {
     let node = existing.get(key);
@@ -100,6 +156,25 @@ export function reconcile(host: HTMLElement, rows: Row[]): void {
     if (at !== node) host.insertBefore(node, at ?? null);
     i++;
   }
+  if (refocus) {
+    const { key, action } = refocus as { key: string; action: string | undefined };
+    const row = Array.from(host.children as HTMLCollectionOf<HTMLElement>).find(c => c.dataset['k'] === key);
+    if (row && !row.contains(focusedNow())) focusInRow(row, action);
+  }
+}
+
+/** The row of `host` (any depth) that has keyboard focus: its key and the focused control's action. */
+export function focusedRow(host: HTMLElement): { key: string; action: string | undefined } | null {
+  const f = focusedNow();
+  const row = f && host.contains(f) ? f.closest<HTMLElement>('[data-k]') : null;
+  return row?.dataset['k'] !== undefined ? { key: row.dataset['k'], action: f === row ? undefined : f!.dataset['action'] } : null;
+}
+
+/** Focus went away with a row that moved to another list inside `host`: put it back into the row. */
+export function refocusRow(host: HTMLElement, was: { key: string; action: string | undefined } | null): void {
+  if (!was || host.contains(focusedNow())) return;
+  const row = host.querySelector<HTMLElement>(`[data-k="${CSS.escape(was.key)}"]`);
+  if (row) focusInRow(row, was.action);
 }
 
 /** After patching a row in place, record what it now matches. */

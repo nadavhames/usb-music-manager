@@ -1,4 +1,4 @@
-import { el, esc, setAttr, setClass, setHidden, setHtml, setText } from './dom';
+import { el, esc, refocus, setAttr, setClass, setHidden, setHtml, setText } from './dom';
 import { errMsg } from './format';
 import { icon, type IconName } from './icons';
 
@@ -133,6 +133,7 @@ export async function run<T>(work: () => Promise<T>, opts: { button?: HTMLButton
         button.disabled = false;
         setAttr(button, 'aria-busy', null);
         if (busyLabel) setHtml(button, before);
+        refocus(button); // disabling it took the keyboard focus away
       };
       if (holdMs) setTimeout(restore, holdMs); else restore();
     }

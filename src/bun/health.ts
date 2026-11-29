@@ -31,7 +31,29 @@ export function legacySanitize(name: string): string {
 
 /** Root-level names a History song may have on the stick if its stored file name is out of date. */
 export function titleFileNames(title: string): string[] {
-  return [`${legacySanitize(title)}.mp3`, `${sanitizeFilename(title)}.mp3`];
+  return [`${legacySanitize(title)}.mp3`, `${sanitizeFilename(title)}.mp3`, `Music/${sanitizeFilename(title)}.mp3`];
+}
+
+/**
+ * Which file on the stick each History song is. Pass 1 claims exact stored
+ * names; pass 2 tries title-derived names (incl. the old app's naming), never
+ * re-using a file another entry already owns: two songs can share a title.
+ * Used by the health check and by "Add missing songs", so they always agree.
+ */
+export function matchHistoryToFiles(history: BackupSong[], relPaths: string[]): { owner: Map<string, BackupSong>; missing: BackupSong[] } {
+  const present = new Set(relPaths.map(p => p.toLowerCase()));
+  const owner = new Map<string, BackupSong>(); // lower relPath → history entry
+  const unmatched: BackupSong[] = [];
+  for (const h of history) {
+    const k = h.filename.toLowerCase();
+    if (present.has(k) && !owner.has(k)) owner.set(k, h); else unmatched.push(h);
+  }
+  const missing: BackupSong[] = [];
+  for (const h of unmatched) {
+    const hit = titleFileNames(h.title).map(c => c.toLowerCase()).find(c => present.has(c) && !owner.has(c));
+    if (hit) owner.set(hit, h); else missing.push(h);
+  }
+  return { owner, missing };
 }
 
 const ALWAYS_JUNK = [
@@ -209,23 +231,13 @@ export async function checkUsbHealth(
   // Pass 1 claims exact stored names; pass 2 tries title-derived names, never
   // re-using a file another entry already owns (two songs can share a title).
   const byLower = new Map(songs.map(s => [s.relPath.toLowerCase(), s] as const));
-  const historyFixes: { id: string; filename: string }[] = [];
-  const owner = new Map<string, BackupSong>(); // lower relPath → history entry
-  const unmatched: BackupSong[] = [];
-  for (const h of history) {
-    const k = h.filename.toLowerCase();
-    if (byLower.has(k) && !owner.has(k)) owner.set(k, h); else unmatched.push(h);
-  }
+  const { owner, missing } = matchHistoryToFiles(history, songs.map(s => s.relPath));
+  // Found under another name (e.g. the old app's): remember the real name.
+  const historyFixes = [...owner].filter(([k, h]) => k !== h.filename.toLowerCase())
+    .map(([k, h]) => ({ id: h.id, filename: byLower.get(k)!.relPath }));
   const expected = new Map<string, BackupSong>(); // names of History songs NOT on the stick
-  for (const h of unmatched) {
-    const candidates = titleFileNames(h.title).map(c => c.toLowerCase());
-    const hit = candidates.find(c => byLower.has(c) && !owner.has(c));
-    if (hit) {
-      owner.set(hit, h);
-      historyFixes.push({ id: h.id, filename: byLower.get(hit)!.relPath });
-    } else {
-      for (const c of [h.filename.toLowerCase(), ...candidates]) if (!expected.has(c)) expected.set(c, h);
-    }
+  for (const h of missing) {
+    for (const c of [h.filename, ...titleFileNames(h.title)].map(n => n.toLowerCase())) if (!expected.has(c)) expected.set(c, h);
   }
   const historyFor = (lowerName: string) => owner.get(lowerName) ?? expected.get(lowerName);
 

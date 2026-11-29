@@ -19,38 +19,55 @@ const ACTIVE = new Set<QueueStatus>(['pending', 'downloading', 'converting', 'wa
 // Derived from the queue: a song that turned "complete" since the last
 // queue update was copied in this run. When every song of the run is on the
 // USB (none pending, downloading, converting, copying or waiting for the USB,
-// e.g. because it's full or locked, and none failed in this run), Safely
-// remove is highlighted once. Adding songs starts a new run; ejecting or
-// losing the USB ends it. (When the window isn't in front,
-// the main process shows a Windows notification for the same moment.)
+// e.g. because it's full or locked, and none of this run's songs still
+// failed), Safely remove is highlighted once. Adding songs starts a new run;
+// ejecting, unplugging or switching to another USB ends it. A song that
+// failed stops counting against the run once it's retried or removed. (When
+// the window isn't in front, the main process shows a Windows notification
+// for the same moment.)
 
 let lastStatus: Map<string, QueueStatus> | null = null;
 let copiedThisRun = false;
-/** A song failed in this run: "All songs copied" would be untrue. */
-let failedThisRun = false;
+/** Songs that failed in this run and are still failed: "All songs copied" would be untrue. */
+const failedThisRun = new Set<string>();
+/** The USB the run is copying to (set while one is ready). */
+let runDrive: string | undefined;
+
+function endRun(): void { copiedThisRun = false; failedThisRun.clear(); }
 
 function trackCopies(): void {
   const now = new Map<string, QueueStatus>();
   for (const i of state.queue) {
     now.set(i.id, i.status);
+    if (i.status !== 'error') failedThisRun.delete(i.id); // retried (or done after all)
     if (!lastStatus) continue; // the queue as it was at start-up isn't "this run"
     const was = lastStatus.get(i.id);
-    if (was === undefined && ACTIVE.has(i.status)) { copiedThisRun = false; failedThisRun = false; } // new songs: a new run
+    if (was === undefined && ACTIVE.has(i.status)) endRun(); // new songs: a new run
     else if (i.status === 'complete' && was !== undefined && was !== 'complete') copiedThisRun = true;
-    else if (i.status === 'error' && was !== undefined && was !== 'error') failedThisRun = true;
+    else if (i.status === 'error' && was !== undefined && was !== 'error') failedThisRun.add(i.id);
   }
+  for (const id of failedThisRun) if (!now.has(id)) failedThisRun.delete(id); // removed from the list
   lastStatus = now;
 }
 
 function allCopied(): boolean {
   const u = state.usb;
-  if (!copiedThisRun || failedThisRun || !isReady(u) || u.activity === 'copy') return false;
+  if (!copiedThisRun || failedThisRun.size || !isReady(u) || u.activity === 'copy') return false;
   return !state.queue.some(i => ACTIVE.has(i.status));
 }
 
+/** Eject is on its way for this USB: a second click must not start another one. */
+let ejectingDrive: string | undefined;
+
 function trackUsb(): void {
-  // Ejected, unplugged, or another stick: whatever was copied isn't news any more.
-  if (!isReady(state.usb)) { copiedThisRun = false; failedThisRun = false; }
+  const u = state.usb;
+  const ready = isReady(u) ? u.drive?.id : undefined;
+  // Ejected, unplugged, or another USB: whatever was copied isn't news any more.
+  // Other pushes (free space, a scan, a repair) don't end the run, nor do
+  // pushes while no USB was there to begin with.
+  if (runDrive !== undefined && ready !== runDrive && (u.phase === 'absent' || u.phase === 'ejecting' || ready !== undefined)) endRun();
+  if (ready !== undefined || u.phase === 'absent' || u.phase === 'ejecting') runDrive = ready;
+  if (u.phase !== 'ready' || u.drive?.id !== ejectingDrive) ejectingDrive = undefined;
 }
 
 const driveName = (d: { label: string; path: string }): string => d.label || `USB (${d.path.replace(/\\$/, '')})`;
@@ -140,8 +157,13 @@ export function initSidebar(): void {
   });
   const eject = el<HTMLButtonElement>('eject-btn');
   eject.addEventListener('click', async () => {
+    const id = state.usb.drive?.id;
+    if (id !== undefined && id === ejectingDrive) return; // already on its way (double click)
     if (state.player.kind === 'usb') stopPlayer();
-    const r = await run(() => api.ejectUsb(state.usb.drive?.id), { button: eject });
+    ejectingDrive = id;
+    // Disabled until the push that says "removing" hides it; the hold covers a slow push.
+    const r = await run(() => api.ejectUsb(id), { button: eject, holdMs: 3000 });
+    if (!r?.started) ejectingDrive = undefined;
     if (r) outcome(r.started, null, r, 'Couldn’t remove the USB safely.');
   });
 }
