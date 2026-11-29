@@ -76,7 +76,7 @@ export function usbFsError(e: unknown): AppError {
     case 'EROFS': case 'EACCES': case 'EPERM':
       return new AppError('usb-readonly', 'Your USB is locked (write-protected). Slide the lock switch on its side, then plug it in again.', detail);
     case 'EIO':
-      return new AppError('usb-io', 'Your USB reported a read or write error. Open “On my USB” and choose Repair USB.', detail);
+      return new AppError('usb-io', 'Your USB reported a read or write error. Open “My songs” and choose Repair USB.', detail);
     default:
       return new AppError('usb-io', 'Couldn’t reach your USB. Unplug it, plug it back in and try again.', detail);
   }

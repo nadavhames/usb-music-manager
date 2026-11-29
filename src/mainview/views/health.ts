@@ -8,7 +8,7 @@ import { inMaintenance, isAttached, isReady, state, subscribe } from '../store';
 import { codeChip, confirmDialog, outcome, run, showNotice, toast, toastProblem } from '../ui';
 
 // ============================================================
-// The notice at the top of "On my USB": damaged / unreadable / locked / full
+// The notice at the top of "My songs": damaged / unreadable / locked / full
 // sticks, repair and format, and the result of the last repair.
 // ============================================================
 
@@ -18,9 +18,11 @@ let expanded = false;
 /** The last repair/format result, shown for two minutes. */
 let lastResult: { op: UsbOperation; text: string; ok: boolean; at: number; incident?: string } | null = null;
 
-/** Set by the library: "Free up space…" opens "delete several", biggest first. */
+/** Set by "My songs": "Free up space…" opens "delete several", biggest first. */
 let freeUpSpace: () => void = () => {};
 export function onFreeUpSpace(fn: () => void): void { freeUpSpace = fn; }
+/** "Free up space…" from another screen (Downloads' full notice): open "My songs" in "delete several". */
+export function openFreeUpSpace(): void { showView('library'); freeUpSpace(); }
 
 const resultTitle = (r: NonNullable<typeof lastResult>): string => r.op === 'format'
   ? (r.ok ? 'Formatting finished' : 'Formatting didn’t work')
@@ -144,7 +146,7 @@ function notifyProblems(): void {
   const h = u.health;
   if (!h || (h.state !== 'damaged' && h.state !== 'unreadable') || !u.drive || inMaintenance(u)) return;
   const key = `${u.drive.id}|${h.checkedAt}`;
-  if (key !== notifiedKey && state.view !== 'library') toast('Problems found on your USB. Open “On my USB” to repair it.', 'error');
+  if (key !== notifiedKey && state.view !== 'library') toast('Problems found on your USB. Open “My songs” to repair it.', 'error');
   notifiedKey = key;
 }
 

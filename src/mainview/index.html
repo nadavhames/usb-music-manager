@@ -49,9 +49,8 @@
 
       <nav class="nav-list" aria-label="Main">
         <button class="nav-item" data-view="search"><i data-icon="search"></i><span>Find music</span></button>
-        <button class="nav-item active" data-view="library"><i data-icon="usb"></i><span>On my USB</span></button>
+        <button class="nav-item active" data-view="library"><i data-icon="music"></i><span>My songs</span></button>
         <button class="nav-item" data-view="queue"><i data-icon="download"></i><span>Downloads</span><span class="badge" id="queue-badge" hidden>0</span></button>
-        <button class="nav-item" data-view="backup"><i data-icon="history"></i><span>History</span></button>
         <button class="nav-item" data-view="settings"><i data-icon="settings"></i><span>Settings</span><span class="badge warn" id="settings-badge" title="Needs your attention" hidden>!</span></button>
       </nav>
 
@@ -65,15 +64,17 @@
           </div>
         </div>
         <div class="usb-busy" id="usb-busy" hidden><i data-icon="alert"></i><span id="usb-busy-text">Copying · don’t unplug</span></div>
+        <!-- The "done" moment: everything queued is on the USB (see sidebar.ts). -->
+        <div class="usb-done" id="usb-done" hidden><i data-icon="check"></i><span>All songs copied</span></div>
         <button class="btn btn-secondary usb-eject" id="eject-btn" hidden><i data-icon="eject"></i>Safely remove</button>
       </div>
     </aside>
 
     <main class="content">
-      <!-- On my USB -->
+      <!-- My songs: the USB's songs and History (everything ever added) in one list -->
       <section class="view active" id="view-library" aria-labelledby="library-title">
         <header class="view-header">
-          <h1 id="library-title">On my USB</h1>
+          <h1 id="library-title">My songs</h1>
           <div class="space-card" id="space-card" hidden>
             <div class="progress-track"><div class="progress-bar" id="space-bar"></div></div>
             <div class="space-labels">
@@ -81,9 +82,15 @@
               <span id="space-fits"></span>
             </div>
           </div>
+          <button class="btn btn-primary" id="restore-all-btn" hidden disabled></button>
         </header>
         <div class="notice" id="health-notice" hidden></div>
         <div class="toolbar" id="library-toolbar" hidden>
+          <div class="segmented" id="library-scope" role="group" aria-label="Show" hidden>
+            <button class="seg-btn" data-action="scope" data-scope="all" aria-pressed="true">All <span class="seg-count"></span></button>
+            <button class="seg-btn" data-action="scope" data-scope="on" aria-pressed="false">On USB <span class="seg-count"></span></button>
+            <button class="seg-btn" data-action="scope" data-scope="off" aria-pressed="false">Not on USB <span class="seg-count"></span></button>
+          </div>
           <span class="toolbar-text" id="library-count"></span>
           <input class="input filter-input" id="library-filter" type="search" placeholder="Filter songs" aria-label="Filter songs" autocomplete="off" hidden />
           <!-- Everything rarely needed lives in one menu, so the screen stays simple. -->
@@ -94,10 +101,10 @@
               <button role="menuitemradio" data-action="sort" data-sort="name"><i data-icon="check"></i>Name A–Z</button>
               <button role="menuitemradio" data-action="sort" data-sort="newest"><i data-icon="check"></i>Newest first</button>
               <button role="menuitemradio" data-action="sort" data-sort="largest"><i data-icon="check"></i>Largest first</button>
-              <hr>
-              <button role="menuitem" data-action="select" id="select-mode-btn">Delete several songs…</button>
-              <button role="menuitem" data-action="open-folder" id="open-usb-btn">Open in File Explorer</button>
-              <button role="menuitem" data-action="check" id="refresh-usb-btn">Check this USB for problems</button>
+              <hr class="usb-only">
+              <button role="menuitem" class="usb-only" data-action="select" id="select-mode-btn">Delete several songs…</button>
+              <button role="menuitem" class="usb-only" data-action="open-folder" id="open-usb-btn">Open in File Explorer</button>
+              <button role="menuitem" class="usb-only" data-action="check" id="refresh-usb-btn">Check this USB for problems</button>
             </div>
           </details>
         </div>
@@ -108,6 +115,10 @@
           <button class="btn btn-danger" id="delete-selected-btn" disabled><i data-icon="trash"></i>Delete selected…</button>
         </div>
         <div class="list" id="song-list"></div>
+        <!-- One menu for every row's "⋯" (placed next to the button that opened it). -->
+        <div class="menu-items row-menu" id="row-menu" role="menu" aria-label="More options" hidden>
+          <button role="menuitem" data-action="forget">Remove from History…</button>
+        </div>
       </section>
 
       <!-- Find music -->
@@ -146,19 +157,6 @@
           <button class="btn btn-secondary" id="retry-all-btn" hidden><i data-icon="retry"></i>Retry all failed</button>
         </div>
         <div class="list" id="queue-list"></div>
-      </section>
-
-      <!-- History -->
-      <section class="view" id="view-backup" aria-labelledby="backup-title">
-        <header class="view-header">
-          <h1 id="backup-title">History</h1>
-          <button class="btn btn-primary" id="restore-all-btn" hidden disabled></button>
-        </header>
-        <div class="toolbar" id="backup-toolbar" hidden>
-          <span class="toolbar-text" id="backup-count"></span>
-          <input class="input filter-input" id="backup-filter" type="search" placeholder="Filter songs" aria-label="Filter History" autocomplete="off" hidden />
-        </div>
-        <div class="list" id="backup-list"></div>
       </section>
 
       <!-- Settings -->
@@ -230,17 +228,9 @@
             <div class="setting-row">
               <div class="setting-text">
                 <div>Tell whoever helps you the <b>code</b> shown next to the problem (like <code>D22-7KQ4</code>).</div>
-                <div class="hint">Or send them a full report: copy it, then paste it into an email or message.</div>
+                <div class="hint">Or send them a full report of what went wrong.</div>
               </div>
-              <div class="btn-group">
-                <button class="btn btn-secondary" id="copy-report-btn">Copy problem report</button>
-                <button class="btn btn-primary" id="email-report-btn" hidden>Email the developer…</button>
-              </div>
-            </div>
-            <div class="setting-links">
-              <button class="link-btn" id="save-report-btn">Save report to Desktop</button>
-              <button class="link-btn" id="github-report-btn">Report on GitHub…</button>
-              <button class="link-btn" id="open-logs-btn">Open logs folder</button>
+              <button class="btn btn-secondary" id="report-btn">Report a problem…</button>
             </div>
           </section>
 
@@ -258,9 +248,9 @@
 
   <!-- One shared player for USB songs and YouTube previews -->
   <div class="player-bar" id="player-bar" hidden>
-    <div class="now-playing">
+    <div class="now-playing" id="player-now">
       <span class="now-playing-label" id="player-label">Playing</span>
-      <span class="now-playing-title" id="player-title">–</span>
+      <span class="now-playing-title"><span id="player-title">–</span><span class="now-playing-artist" id="player-artist"></span></span>
     </div>
     <audio id="player" controls preload="none" controlslist="nodownload noplaybackrate noremoteplayback"></audio>
     <button class="btn btn-primary" id="player-add-btn" hidden></button>
@@ -275,6 +265,30 @@
       <div class="modal-actions">
         <button class="btn btn-secondary" value="cancel" id="confirm-cancel">Cancel</button>
         <button class="btn btn-danger" value="ok" id="confirm-ok">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- "Report a problem…": the best way first, the others below (see report.ts) -->
+  <dialog class="modal" id="report-dialog" aria-labelledby="report-title" aria-describedby="report-text">
+    <form method="dialog">
+      <p class="modal-title" id="report-title">Report a problem</p>
+      <div class="modal-body">
+        <p id="report-text"></p>
+        <p class="hint report-privacy">The report has the problem codes, recent errors, the app’s log and the songs involved. It doesn’t include your Windows user name or any passwords.</p>
+      </div>
+      <div class="report-other">
+        <p class="section-label">Other ways</p>
+        <div class="report-links">
+          <button type="button" class="link-btn" data-report="save">Save report to Desktop</button>
+          <button type="button" class="link-btn" data-report="github">Report on GitHub…</button>
+          <button type="button" class="link-btn" data-report="copy" id="report-copy-link">Copy problem report</button>
+          <button type="button" class="link-btn" data-report="logs">Open logs folder</button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" value="cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="report-main-btn" data-report="main"></button>
       </div>
     </form>
   </dialog>

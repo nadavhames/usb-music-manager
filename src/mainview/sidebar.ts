@@ -1,16 +1,57 @@
+import type { QueueStatus } from '../shared/types';
 import { api } from './api';
 import { el, esc, schedule, setAttr, setClass, setHidden, setHtml, setText } from './dom';
-import { formatBytes, plural } from './format';
+import { plural } from './format';
 import { stopPlayer } from './player';
 import { inMaintenance, isAttached, isReady, setUsb, state, subscribe } from './store';
 import { outcome, run } from './ui';
 
 // ============================================================
-// Sidebar: the navigation badges and the USB panel at the bottom
-// (which stick, how much room, "don't unplug", Safely remove).
+// Sidebar: the navigation badges and the USB panel at the bottom (which
+// stick and its status, "don't unplug", Safely remove). How much room is
+// left is shown in one place only: the space card on "My songs".
 // ============================================================
 
-const ACTIVE = new Set(['pending', 'downloading', 'converting', 'waiting-usb', 'copying']);
+const ACTIVE = new Set<QueueStatus>(['pending', 'downloading', 'converting', 'waiting-usb', 'copying']);
+
+// ── The "done" moment: everything queued is on the USB ──
+//
+// Derived from the queue: a song that turned "complete" since the last
+// queue update was copied in this run. When every song of the run is on the
+// USB (none pending, downloading, converting, copying or waiting for the USB,
+// e.g. because it's full or locked, and none failed in this run), Safely
+// remove is highlighted once. Adding songs starts a new run; ejecting or
+// losing the USB ends it. (When the window isn't in front,
+// the main process shows a Windows notification for the same moment.)
+
+let lastStatus: Map<string, QueueStatus> | null = null;
+let copiedThisRun = false;
+/** A song failed in this run: "All songs copied" would be untrue. */
+let failedThisRun = false;
+
+function trackCopies(): void {
+  const now = new Map<string, QueueStatus>();
+  for (const i of state.queue) {
+    now.set(i.id, i.status);
+    if (!lastStatus) continue; // the queue as it was at start-up isn't "this run"
+    const was = lastStatus.get(i.id);
+    if (was === undefined && ACTIVE.has(i.status)) { copiedThisRun = false; failedThisRun = false; } // new songs: a new run
+    else if (i.status === 'complete' && was !== undefined && was !== 'complete') copiedThisRun = true;
+    else if (i.status === 'error' && was !== undefined && was !== 'error') failedThisRun = true;
+  }
+  lastStatus = now;
+}
+
+function allCopied(): boolean {
+  const u = state.usb;
+  if (!copiedThisRun || failedThisRun || !isReady(u) || u.activity === 'copy') return false;
+  return !state.queue.some(i => ACTIVE.has(i.status));
+}
+
+function trackUsb(): void {
+  // Ejected, unplugged, or another stick: whatever was copied isn't news any more.
+  if (!isReady(state.usb)) { copiedThisRun = false; failedThisRun = false; }
+}
 
 const driveName = (d: { label: string; path: string }): string => d.label || `USB (${d.path.replace(/\\$/, '')})`;
 
@@ -23,7 +64,13 @@ function usbText(): { name: string; sub: string } {
     case 'formatting': return { name: 'Formatting your USB…', sub: 'Don’t unplug it' };
     case 'unreadable': return { name: d?.label || 'USB', sub: 'Needs repair' };
     case 'ready':
-      if (d) return { name: driveName(d), sub: d.readOnly ? 'Locked (write-protected)' : `${formatBytes(d.freeBytes)} free` };
+      if (d) {
+        return { name: driveName(d), sub: d.readOnly ? 'Locked (write-protected)'
+          : u.health?.state === 'damaged' ? 'Needs repair'
+          : u.isFull ? 'Full'
+          : u.activity === 'scan' ? 'Reading…'
+          : 'Ready' };
+      }
       break;
     case 'absent':
       if (u.ejectedLabel) return { name: 'Safe to unplug', sub: `You can unplug ${u.ejectedLabel} now.` };
@@ -57,7 +104,11 @@ function renderUsbPanel(): void {
   setHidden(el('usb-busy'), !writing);
   setText(el('usb-busy-text'), u.phase === 'repairing' ? 'Repairing · don’t unplug'
     : u.phase === 'formatting' ? 'Formatting · don’t unplug' : 'Copying · don’t unplug');
-  setHidden(el('eject-btn'), !(u.phase === 'ready' || u.phase === 'unreadable'));
+  const done = !writing && allCopied();
+  setHidden(el('usb-done'), !done);
+  const eject = el('eject-btn');
+  setHidden(eject, !(u.phase === 'ready' || u.phase === 'unreadable'));
+  setClass(eject, `btn ${done ? 'btn-primary' : 'btn-secondary'} usb-eject`);
 }
 
 function renderBadges(): void {
@@ -79,7 +130,8 @@ function renderBadges(): void {
 export function renderSidebar(): void { renderUsbPanel(); renderBadges(); }
 
 export function initSidebar(): void {
-  subscribe('usb', () => schedule(renderUsbPanel));
+  subscribe('usb', () => { trackUsb(); schedule(renderUsbPanel); });
+  subscribe('queue', () => { trackCopies(); schedule(renderUsbPanel); });
   subscribe(['queue', 'tools'], () => schedule(renderBadges));
 
   el('drive-select').addEventListener('change', e => {

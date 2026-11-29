@@ -1,9 +1,10 @@
 import type { Song } from '../shared/types';
 import { addSongs } from './add';
 import { api } from './api';
-import { el, schedule, setDisabled, setHidden, setText } from './dom';
+import { el, schedule, setAttr, setDisabled, setHidden, setText } from './dom';
 import { errMsg } from './format';
 import { ADD_LABELS, addState } from './lookups';
+import { songArtist, songTitle } from './songs';
 import { publish, state, subscribe } from './store';
 import { setLabel, toast, toastProblem } from './ui';
 
@@ -18,7 +19,7 @@ const audio = (): HTMLAudioElement => el<HTMLAudioElement>('player');
 let seq = 0;
 /** The current preview already got a fresh stream once after an error. */
 let retried = false;
-/** Library playback continues with the next song in the list's current order. */
+/** "My songs" playback continues with the next song in the list's current order. */
 let nextSong: (relPath: string) => Song | undefined = () => undefined;
 export function setNextSong(fn: (relPath: string) => Song | undefined): void { nextSong = fn; }
 
@@ -50,7 +51,10 @@ function start(src: string, resumeAt = 0): void {
 function show(label: string): void {
   setHidden(el('player-bar'), false);
   setText(el('player-label'), label);
-  setText(el('player-title'), state.player.title);
+  const { title, artist } = state.player;
+  setText(el('player-title'), title);
+  setText(el('player-artist'), artist ? ` · ${artist}` : '');
+  setAttr(el('player-now'), 'title', artist ? `${title} · ${artist}` : title);
   renderAddButton();
   publish('player');
 }
@@ -60,7 +64,8 @@ export function playUsb(song: Song): void {
   if (!url) { toast('The app is still starting. Try again in a moment.', 'error'); return; }
   release();
   seq++;
-  state.player = { kind: 'usb', key: song.relPath, title: song.title, thumb: '', driveId: state.usb.drive?.id ?? '', failed: false };
+  // The same title and artist as the song's row in "My songs".
+  state.player = { kind: 'usb', key: song.relPath, title: songTitle(song), artist: songArtist(song), thumb: '', driveId: state.usb.drive?.id ?? '', failed: false };
   show('Playing from USB');
   start(url);
 }
@@ -69,7 +74,7 @@ export async function playPreview(url: string, title: string, thumb: string, res
   release();
   const mine = ++seq;
   retried = resumeAt > 0;
-  state.player = { kind: 'preview', key: url, title, thumb, driveId: '', failed: false };
+  state.player = { kind: 'preview', key: url, title, artist: '', thumb, driveId: '', failed: false };
   show('Preview · loading…');
   try {
     const res = await api.previewUrl(url);
@@ -91,7 +96,7 @@ export async function playPreview(url: string, title: string, thumb: string, res
 export function stopPlayer(): void {
   release();
   seq++;
-  state.player = { kind: null, key: '', title: '', thumb: '', driveId: '', failed: false };
+  state.player = { kind: null, key: '', title: '', artist: '', thumb: '', driveId: '', failed: false };
   setHidden(el('player-bar'), true);
   publish('player');
 }

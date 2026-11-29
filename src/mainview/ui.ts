@@ -214,7 +214,7 @@ export const findMusicButton = `<button class="btn btn-primary" data-action="got
  * nothing reflows when it arrives.
  */
 export function thumbImg(url: string | undefined): string {
-  if (!url) return '<div class="row-thumb"></div>';
+  if (!url) return '<span class="row-thumb"></span>';
   const small = url.replace(/\/(mq|hq|sd|maxres)default\.jpg$/, '/default.jpg');
   return `<img class="row-thumb" src="${esc(small)}" width="64" height="36" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">`;
 }

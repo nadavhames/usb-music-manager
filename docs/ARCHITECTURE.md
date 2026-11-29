@@ -343,14 +343,15 @@ global keys and boots the window.
 | File | Holds |
 | --- | --- |
 | `dom.ts` | `el` / `esc`, the write-only-if-different setters, `reconcile` / `replaceRow`, the rAF `schedule`, and delegated `onAction` clicks |
-| `vlist.ts` | The keyed virtual list, used by On my USB and History |
+| `vlist.ts` | The keyed virtual list, used by My songs |
 | `store.ts` | Shared state, small topics (`usb`, `queue`, `backup`, `tools`, `player`) and the USB phase helpers |
-| `lookups.ts` | Cached "already added / on the USB?" checks |
+| `lookups.ts` | Cached "already added / on the USB?" checks, and which USB file each History song is (and back) |
+| `songs.ts` | How a song is shown: title and artist (ID3 tags first), the second line, the tooltip and what the filter matches. Shared by My songs and the player bar |
 | `api.ts` | The typed RPC calls (a promise each, even while the app starts) |
 | `ui.ts` | Toasts, `outcome` (one way to report a result), `run` (busy button plus error toast), the confirm dialog, empty states, the code chip and filter boxes |
 | `nav.ts` | The screen registry: `showView`, and `whenShown`, which re-renders only the screen on view |
-| `player.ts`, `add.ts`, `report.ts`, `banners.ts`, `sidebar.ts` | Shared pieces |
-| `views/*.ts` | One module per screen: library, health, search, queue, history, settings |
+| `player.ts`, `add.ts`, `report.ts`, `banners.ts`, `sidebar.ts` | Shared pieces (`report.ts` has the "Report a problem…" dialog; `sidebar.ts` derives the "All songs copied" moment from the queue) |
+| `views/*.ts` | One module per screen: library ("My songs"), health (its notice), search, queue (Downloads), settings |
 
 The bundle is built as an IIFE (`format: "iife"` in `electrobun.config.ts`),
 so top-level names never land on `window`.
@@ -361,9 +362,22 @@ The app should feel like a simple appliance, not a tool:
 See `docs/DESIGN.md` for the visual and copy rules (tokens, components,
 icons, wording).
 
-- **One obvious action per screen. Rarely needed actions (sort, delete
+- **One obvious action per screen.** Rarely needed actions (sort, delete
   several, open in Explorer, check the USB) live in one "⋯" menu, not as
-  buttons in the header.
+  buttons in the header; a row's rare action (Remove from History…) lives in
+  that row's "⋯".
+- **Four screens:** Find music, My songs, Downloads, Settings. My songs is
+  one list of everything the user has: the songs on the USB and the songs in
+  History, matched by `lookups.ts` (stored file name, and the names the old
+  app used). Each row is on the USB and in History, on the USB only (a file
+  the app didn't add), or in History only ("Not on your USB", with "Add to
+  USB"). "All · On USB · Not on USB" narrows it. Without a readable USB it
+  lists History, so songs can still be added for later. A saved last view of
+  the old History screen ('backup') opens My songs.
+- **Songs read like a music player.** Rows (and the player bar) show the ID3
+  title and artist when the file has tags, which the main process's health
+  check reads and caches; the file name is shown only when it adds
+  something.
 - **No meaningless choices.** A song that's already on the stick shows
   "On your USB" instead of offering to add a duplicate.
 - **Plain language first.** Technical detail (tool versions, raw yt-dlp output)
@@ -375,8 +389,19 @@ icons, wording).
   which opens "delete several" with the biggest songs first. A locked stick
   says to slide its lock switch. Offline says it carries on by itself. Error
   codes and tool names stay in the log file.
-- **Buttons toggle the way you'd expect.** "Preview" becomes "Stop", and the
+- **Buttons toggle the way you'd expect.** A search result's thumbnail
+  previews it (play on hover and focus) and shows stop while it plays, and the
   playing song's play button becomes pause.
+- **A clear "done" moment.** When everything queued has been copied, Safely
+  remove turns primary with "All songs copied" above it, until the user
+  ejects, adds songs or the USB goes away. It's derived in the window from the
+  queue and USB state; when the window isn't in front, the main process shows
+  a Windows notification instead (`onBatchCopied`).
+- **One way to report a problem.** Settings has one "Report a problem…"
+  button. Its dialog offers the best way first (email when the build has a
+  support address, otherwise copy) and the rest under "Other ways": save to
+  the Desktop, GitHub (with its "this is public" question), copy, logs.
+  Problem-code chips still copy the report for their code.
 - **Each problem is said once.** No badge plus banner plus message for the
   same thing, and the Settings "!" badge appears only when the user must act
   there.
@@ -386,17 +411,20 @@ icons, wording).
 - **First launch opens on "Find music"**, the user's goal, not on an empty
   USB screen.
 
-The `ux` review renders every screen in about 30 states (first run, offline,
+The `ux` review renders every screen in about 40 states (first run, offline,
 no stick, empty stick, damaged, unreadable, locked, full, two sticks, every
 dialog and banner, small window) so each one can be judged as a
 point-and-click user would.
 
 ## UI performance
 
-- **Virtualised lists.** Library and History render only the rows in view.
-  With 2,000 songs that's about 20 rows and about 270 DOM nodes (each icon
-  is a small inline SVG) instead of about 20,000, and switching views stays
-  instant on a slow PC.
+- **Virtualised lists.** My songs renders only the rows in view, keyed by a
+  stable id (the History id, else the file's path, so a row keeps its key
+  when the USB is plugged in). With 2,000 songs plus 2,000 History entries
+  that's about 20 rows and about 370 DOM nodes (each icon is a small inline
+  SVG) instead of about 40,000, and switching views stays instant on a slow
+  PC. The merged list is rebuilt only when the song list, History or "is the
+  USB read?" changes, and sorted with one `Intl.Collator`.
 - **Slim queue pushes.** Updates omit raw error text, which can be KBs per
   song. The text is fetched only when "details" is opened. Progress ticks are
   throttled, and the list isn't rebuilt on USB polls.
@@ -435,12 +463,13 @@ Measured in the test harness with 2,000 songs:
 
 | Update | Page changes |
 | --- | --- |
-| Identical USB status | 0 |
+| Identical USB status, queue, tools or History (every screen) | 0 |
 | Repeated progress tick | 0 |
 | A progress tick | 2 (bar + text) |
 | One song changes stage | 1 row of 5 replaced |
 | A song is added (search results) | only its row (plus any row whose state changed) |
-| Scrolling the library by one row | +1 / −1 row of 30 |
+| Free space changed (My songs; nothing on other screens) | 2 (bar + text) |
+| Scrolling My songs by one row | +1 / −1 row of 30 |
 | Returning to search results | none to the rows |
 
 Why not signals (Preact Signals, Solid)? Signals would make the same DOM
@@ -518,7 +547,7 @@ Fixes from that pass include:
 - **Damaged-song replacement:** it's tied to the stick it was found on, and it
   falls back to a normal copy if the damaged file's folder is gone.
 - **History after a copy:** History is pushed to the UI immediately, so
-  search and History show "On USB" right away and nothing gets re-downloaded.
+  search and My songs show "On USB" right away and nothing gets re-downloaded.
 - **Old file names:** "Put missing songs back" stays disabled until the stick
   has been fully read and the old version's names matched.
 - **Stalls and offline:** a stalled download reads as a network wait, not a
@@ -536,7 +565,7 @@ Fixes from that pass include:
 ### Added flows (second pass)
 - **Downloads:** "Retry all failed" and "Cancel all waiting". Download speed
   and time left are shown while downloading.
-- **Library:** sorting (name, newest, largest), deleting several songs at once
+- **My songs** (then "On my USB"): sorting (name, newest, largest), deleting several songs at once
   (shows how much space it frees), "Open in File Explorer", and playing the
   next song automatically.
 - **Search:** a "More results" button.

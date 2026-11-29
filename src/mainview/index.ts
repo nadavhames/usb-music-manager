@@ -17,8 +17,7 @@ import { initSidebar, renderSidebar } from './sidebar';
 import { loadPref, setQueue, setTools, setUsb, state } from './store';
 import { toast } from './ui';
 import { initHealth, onUsbOperationResult } from './views/health';
-import { initHistory, loadBackup } from './views/history';
-import { initLibrary } from './views/library';
+import { initLibrary, loadBackup } from './views/library';
 import { initQueue, onProgress } from './views/queue';
 import { initSearch } from './views/search';
 import { applyTheme, initSettings, renderAbout } from './views/settings';
@@ -95,13 +94,13 @@ function boot(): void {
   initLibrary();
   initSearch();
   initQueue();
-  initHistory();
   initSettings();
   bindGlobalEvents();
 
-  // First launch opens where the user's goal is: finding music. Settings is never reopened.
+  // First launch opens where the user's goal is: finding music. Settings is never
+  // reopened, and the old History screen ('backup') is now part of "My songs".
   const last = loadPref('lastView');
-  showView(last === 'settings' ? 'library' : isView(last) ? last : 'search');
+  showView(last === 'settings' || last === 'backup' ? 'library' : isView(last) ? last : 'search');
   renderSidebar();
 
   // Render now, load in parallel; pushes fill in anything that fails here.

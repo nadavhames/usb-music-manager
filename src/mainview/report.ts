@@ -1,10 +1,14 @@
 import { api } from './api';
-import { confirmDialog, outcome, run, toast } from './ui';
+import { el, setHidden, setText } from './dom';
+import { confirmDialog, outcome, run, setLabel, toast } from './ui';
 import { state } from './store';
 
 // ============================================================
 // "Something not working?" — problem reports. Every problem shown in the
 // window carries a code (e.g. D22-7KQ4); clicking it copies the full report.
+// Settings has one "Report a problem…" button: its dialog offers the best way
+// first (email, when this build has a support address; otherwise copy) and
+// the others under "Other ways".
 // ============================================================
 
 export async function copyReport(code?: string): Promise<void> {
@@ -69,8 +73,48 @@ export async function askGithubReport(): Promise<void> {
   if (r) outcome(r.success, null, r, 'Couldn’t open your browser.');
 }
 
+/** What the report dialog offers first: email when this build has a support address, else copying. */
+const canEmail = (): boolean => !!state.settings?.support?.email;
+
+/** "Report a problem…": a small dialog with the best way first. */
+export function openReportDialog(): void {
+  const dlg = el<HTMLDialogElement>('report-dialog');
+  const oneClick = !!state.settings?.support?.oneClick;
+  const main = el<HTMLButtonElement>('report-main-btn');
+  if (canEmail()) {
+    setText(el('report-text'), oneClick
+      ? 'Send a report to the developer. It’s sent by email over the internet, in one click.'
+      : 'Send a report to the developer. Your email program opens with a message ready to send.');
+    setLabel(main, oneClick ? 'Send report' : 'Open email');
+  } else {
+    setText(el('report-text'), 'Copy a report of what went wrong, then paste it into an email or message to whoever helps you.');
+    setLabel(main, 'Copy problem report');
+  }
+  // Copying is the main button when there's no email: don't offer it twice.
+  setHidden(el('report-copy-link'), !canEmail());
+  if (!dlg.open) dlg.showModal();
+  main.focus();
+}
+
+function initReportDialog(): void {
+  const dlg = el<HTMLDialogElement>('report-dialog');
+  dlg.addEventListener('click', e => {
+    const b = (e.target as Element).closest<HTMLElement>('[data-report]');
+    if (!b) return;
+    const how = b.dataset['report'];
+    // Close first: the GitHub question and the results (toasts) show without it.
+    dlg.close();
+    if (how === 'main') void (canEmail() ? sendReport() : copyReport());
+    else if (how === 'copy') void copyReport();
+    else if (how === 'save') void saveReport();
+    else if (how === 'github') void askGithubReport();
+    else if (how === 'logs') void run(() => api.openLogsFolder());
+  });
+}
+
 /** Any problem code anywhere in the window: click → copy the report for it. */
 export function initReportChips(): void {
+  initReportDialog();
   document.addEventListener('click', e => {
     const chip = (e.target as Element).closest<HTMLElement>('[data-report-code]');
     if (chip) { e.stopPropagation(); void copyReport(chip.dataset['reportCode']); }

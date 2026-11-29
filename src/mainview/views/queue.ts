@@ -5,6 +5,7 @@ import { plural } from '../format';
 import { defineView, whenShown } from '../nav';
 import { isReady, state, subscribe } from '../store';
 import { icon } from '../icons';
+import { openFreeUpSpace } from './health';
 import { codeChip, confirmDialog, emptyState, findMusicButton, label, outcome, run, showNotice, thumbImg, toast } from '../ui';
 
 // ============================================================
@@ -29,7 +30,7 @@ function usbBlock(): { short: string; title: string; advice: string; warn: boole
   const u = state.usb;
   switch (u.phase) {
     case 'absent': return { short: 'waiting for your USB', title: 'Plug in your USB', advice: 'They’re copied automatically when you plug it in.', warn: false };
-    case 'unreadable': return { short: 'your USB needs repair', title: 'Your USB needs repair', advice: 'Open “On my USB” to fix it, then they’re copied automatically.', warn: true };
+    case 'unreadable': return { short: 'your USB needs repair', title: 'Your USB needs repair', advice: 'Open “My songs” to fix it, then they’re copied automatically.', warn: true };
     case 'repairing': case 'formatting': return { short: 'waiting for the repair to finish', title: 'Your USB is being repaired', advice: 'They’re copied when the repair finishes.', warn: false };
     case 'ejecting': return { short: 'your USB is being removed', title: 'Your USB is being removed', advice: 'They’re copied the next time you plug it in.', warn: false };
     case 'ready': return u.drive?.readOnly
@@ -127,7 +128,8 @@ function renderNotice(waiting: number): void {
     showNotice(notice, block.warn ? 'warn' : 'info', { title: block.title,
       text: `${plural(waiting, 'song')} ${waiting === 1 ? 'is' : 'are'} downloaded and waiting. ${block.advice}` });
   } else if (isReady(state.usb) && state.queue.some(i => i.status === 'waiting-usb' && i.waitReason === 'usb-full')) {
-    showNotice(notice, 'warn', { title: 'Your USB is full', text: 'Delete some songs in “On my USB” and the rest are copied automatically.' });
+    showNotice(notice, 'warn', { title: 'Your USB is full', text: 'Delete some songs in “My songs” and the rest are copied automatically.',
+      actions: '<button class="btn btn-secondary" data-action="free-space">Free up space…</button>' });
   } else if (tools && !tools.ready && state.queue.some(i => ACTIVE.has(i.status))) {
     if (broken) showNotice(notice, 'warn', { title: 'The downloader isn’t ready', text: `${esc(broken.error ?? 'Setup didn’t finish.')} Click “Check now” in Settings to try again.` });
     else showNotice(notice, 'info', { busy: true, title: 'Setting up the downloader', text: 'First run only. Downloads start by themselves in a moment.' });
@@ -199,6 +201,7 @@ export function initQueue(): void {
       if (r) outcome(false, null, r, 'That didn’t work. Please try again.');
     });
   });
+  onAction(el('queue-notice'), action => { if (action === 'free-space') openFreeUpSpace(); });
   el('clear-finished-btn').addEventListener('click', () => void run(() => api.clearFinished()));
   el('retry-all-btn').addEventListener('click', async () => {
     const r = await run(() => api.retryAllFailed(), { button: el<HTMLButtonElement>('retry-all-btn') });

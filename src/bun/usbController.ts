@@ -329,7 +329,7 @@ export class UsbController {
     switch (this.phase) {
       case 'ready': return;
       case 'absent': throw new AppError('usb-absent', 'No USB is plugged in.');
-      case 'unreadable': throw new AppError('usb-unreadable', 'Windows can’t read this USB. Open “On my USB” and choose Repair USB.');
+      case 'unreadable': throw new AppError('usb-unreadable', 'Windows can’t read this USB. Open “My songs” and choose Repair USB.');
       default: throw new AppError('usb-busy', 'Your USB is busy being ejected or repaired. Try again in a moment.');
     }
   }
