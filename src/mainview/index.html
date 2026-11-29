@@ -70,7 +70,20 @@
         <header class="view-header">
           <h1>On my USB</h1>
           <input class="filter-input" id="library-filter" type="search" placeholder="Filter songs…" autocomplete="off" hidden />
-          <button class="btn-icon" id="refresh-usb-btn" title="Re-read the USB and check it for problems" aria-label="Refresh and check">⟳</button>
+          <!-- Everything rarely needed lives in one menu, so the screen stays simple. -->
+          <details class="menu" id="library-menu" hidden>
+            <summary class="btn-icon" title="More" aria-label="More options">⋯</summary>
+            <div class="menu-items" role="menu">
+              <div class="menu-label">Sort</div>
+              <button role="menuitemradio" data-sort="name">Name A–Z</button>
+              <button role="menuitemradio" data-sort="newest">Newest first</button>
+              <button role="menuitemradio" data-sort="largest">Largest first</button>
+              <hr>
+              <button role="menuitem" id="select-mode-btn">Delete several songs…</button>
+              <button role="menuitem" id="open-usb-btn">Open in File Explorer</button>
+              <button role="menuitem" id="refresh-usb-btn">Check this USB for problems</button>
+            </div>
+          </details>
           <div class="usb-space-card" id="space-card" hidden>
             <div class="space-bar-wrap"><div class="space-bar" id="space-bar"></div></div>
             <div class="space-labels">
@@ -81,6 +94,12 @@
         </header>
         <div class="notice health" id="health-notice" hidden></div>
         <div class="list-summary" id="library-summary" hidden></div>
+        <div class="list-summary select-bar" id="select-bar" hidden>
+          <span id="select-count">0 selected</span>
+          <button class="link-btn" id="select-all-btn">select all</button>
+          <button class="btn btn-danger btn-sm" id="delete-selected-btn" disabled>🗑 Delete selected</button>
+          <button class="btn btn-ghost btn-sm" id="select-cancel-btn">Done</button>
+        </div>
         <div class="list" id="song-list"></div>
       </section>
 
@@ -112,6 +131,8 @@
         <header class="view-header">
           <h1>Downloads</h1>
           <span class="header-note" id="queue-summary"></span>
+          <button class="btn btn-ghost btn-sm" id="retry-all-btn" hidden>↻ Retry all failed</button>
+          <button class="btn btn-ghost btn-sm" id="cancel-all-btn" hidden>Cancel all waiting</button>
           <button class="btn btn-ghost btn-sm" id="clear-finished-btn" hidden>Clear finished</button>
         </header>
         <div class="notice" id="queue-notice" hidden></div>
@@ -146,18 +167,41 @@
           </div>
 
           <div class="settings-section">
-            <h2>Downloader components</h2>
-            <p class="hint section-hint">These are installed and kept up to date automatically — you don’t need to do anything.</p>
-            <div class="tools-list" id="tools-list"></div>
-            <div class="setting-actions">
-              <button class="btn btn-ghost btn-sm" id="check-updates-btn">Check for updates now</button>
-              <span class="hint" id="check-updates-result"></span>
+            <h2>Downloader</h2>
+            <div class="setting-row">
+              <div>
+                <div id="tools-summary">Checking…</div>
+                <div class="hint">Installed and kept up to date automatically — nothing to do here. <button class="link-btn" id="tools-details-btn">details</button></div>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="check-updates-btn">Check now</button>
+            </div>
+            <div class="tools-list" id="tools-list" hidden></div>
+            <div class="hint" id="check-updates-result"></div>
+          </div>
+
+          <div class="settings-section">
+            <h2>Your History</h2>
+            <div class="setting-row">
+              <div>
+                <div>Back up your song list</div>
+                <div class="hint">So you can get all your songs back even if this PC breaks.</div>
+              </div>
+              <div class="toggle-group">
+                <button class="btn btn-ghost btn-sm" id="export-history-btn">Export…</button>
+                <button class="btn btn-ghost btn-sm" id="import-history-btn">Import…</button>
+              </div>
             </div>
           </div>
 
           <div class="settings-section">
             <h2>About</h2>
-            <div class="setting-row"><span>App version</span><code id="app-version">–</code></div>
+            <div class="setting-row">
+              <span>USB Music Manager <code id="app-version">–</code></span>
+              <div class="toggle-group">
+                <button class="btn btn-ghost btn-sm" id="check-app-update-btn">Check for updates</button>
+                <button class="link-btn" id="open-logs-btn" title="Helps find out what went wrong if something isn’t working">Open logs</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>

@@ -282,6 +282,34 @@ is unreadable it's restored from `.bak` and the broken file is moved to
 `.corrupt-<ts>`; it's never overwritten with defaults. The UI says so if a
 recovery happened.
 
+## UI principles
+
+The app should feel like a simple appliance, not a tool:
+- **One obvious action per screen.** Rarely needed actions (sort, delete
+  several, open in Explorer, check the USB) live in one "⋯" menu, not as
+  buttons in the header.
+- **No meaningless choices.** A song that's already on the stick shows
+  "✓ On your USB" instead of offering to add a duplicate.
+- **Plain language first.** Technical detail (tool versions, raw yt-dlp output)
+  is one "details" click away, never on screen by default.
+- **Show something only when it matters.** Banners, notices and batch buttons
+  ("Retry all failed", "Cancel all waiting") appear only when the situation
+  they're for exists.
+
+## UI performance
+
+- **Virtualised lists.** Library and History render only the rows in view.
+  With 2,000 songs that's about 20 rows and 160 DOM nodes instead of about
+  20,000, and switching views stays instant on a slow PC.
+- **Slim queue pushes.** Updates omit raw error text, which can be KBs per
+  song. The text is fetched only when "details" is opened. Progress ticks are
+  throttled, and the list isn't rebuilt on USB polls.
+- **Cached health checks.** The health check remembers each file's verdict by
+  size and modified time. Re-plugging a big stick costs a directory scan,
+  not thousands of reads. Repair always re-reads everything.
+- **Small bundles.** Both bundles are minified, and everything else is plain
+  DOM with one stylesheet.
+
 ## UI/UX — gaps found and how they were fixed
 
 | Gap | Fix |
@@ -338,6 +366,19 @@ Fixes from that pass include:
   re-fetched and resumed where it stopped.
 - **Large queues:** the Downloads list no longer rebuilds hundreds of rows on
   every USB poll. Batched updates and compact JSON keep a big queue cheap.
+
+### Added flows (second pass)
+- **Downloads:** "Retry all failed" and "Cancel all waiting". Download speed
+  and time left are shown while downloading.
+- **Library:** sorting (name, newest, largest), deleting several songs at once
+  (shows how much space it frees), "Open in File Explorer", and playing the
+  next song automatically.
+- **Search:** a "More results" button.
+- **Notifications:** a Windows notification when a batch finishes copying,
+  shown only if the app isn't in front.
+- **Settings:** History export/import (survives a dead PC), "Check for
+  updates", and "Open logs". The log file is at
+  `%LOCALAPPDATA%\usb-music-manager\logs\app.log`.
 
 ### Possible next steps
 - Per-song artist/title editing before copying (ID3 tags).

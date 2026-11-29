@@ -8,7 +8,7 @@
 import { join } from 'path';
 import type { BackupSong, Theme } from '../shared/types';
 import { DATA_DIR } from './paths';
-import { JsonStore, isObj, str } from './store';
+import { JsonStore, isObj, str, writeJsonAtomic } from './store';
 
 // --------------------------------------------------------------------------
 // Settings
@@ -118,4 +118,27 @@ export function rememberDrive(id: string): void {
   const cur = settings.get().knownDriveIds ?? [];
   if (cur.includes(id)) return;
   settings.update(s => { s.knownDriveIds = [...cur, id].slice(-50); });
+}
+
+/** Write History as a portable JSON file (Settings → Export). */
+export function exportHistoryTo(path: string): void {
+  writeJsonAtomic(path, { app: 'usb-music-manager', kind: 'history', version: 1, exportedAt: new Date().toISOString(), songs: backup.get() });
+}
+
+/** Merge an exported History file; returns how many songs were new. */
+export function importHistoryFrom(text: string): number {
+  const raw = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as unknown;
+  const list = normalizeBackup(isObj(raw) && Array.isArray(raw['songs']) ? raw['songs'] : raw);
+  if (!list) throw new SyntaxError('not a History file');
+  let added = 0;
+  backup.update(cur => {
+    const have = new Set(cur.map(s => videoKey(s.youtubeUrl)));
+    for (const s of list) {
+      if (have.has(videoKey(s.youtubeUrl))) continue;
+      have.add(videoKey(s.youtubeUrl));
+      cur.push({ ...s, id: crypto.randomUUID() });
+      added++;
+    }
+  }, { immediate: true });
+  return added;
 }

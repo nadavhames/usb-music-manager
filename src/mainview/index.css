@@ -655,3 +655,38 @@ code {
 .usb-indicator.warn { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
 
 .history-chip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Virtualised lists: fixed row height so only visible rows exist in the DOM */
+:root { --row-h: 53px; }
+.vlist-spacer { position: relative; width: 100%; }
+.vlist-window { position: absolute; left: 0; right: 0; top: 0; }
+.vlist-window > .row { height: var(--row-h); box-sizing: border-box; }
+.sort-select {
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 5px 8px; font-size: 12.5px;
+}
+.row.selected { background: var(--accent-dim); }
+.row-check { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); pointer-events: none; }
+.select-bar { gap: 12px; }
+.more-results { display: flex; justify-content: center; padding: 12px; }
+
+/* "⋯" menu */
+.menu { position: relative; }
+.menu > summary { list-style: none; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu-items {
+  position: absolute; right: 0; top: 36px; z-index: 50; min-width: 220px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow); padding: 6px; display: flex; flex-direction: column;
+}
+.menu-items button {
+  background: none; border: none; color: var(--text); text-align: left;
+  padding: 7px 10px; border-radius: 4px; font-size: 13px; cursor: pointer;
+}
+.menu-items button:hover, .menu-items button:focus-visible { background: var(--surface-2); }
+.menu-items button[aria-checked="true"]::before { content: '✓ '; color: var(--accent); }
+.menu-items button[role="menuitemradio"]:not([aria-checked="true"]) { padding-left: 24px; }
+.menu-items hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
+.menu-label { font-size: 11px; color: var(--text-muted); padding: 4px 10px 2px; text-transform: uppercase; letter-spacing: .5px; }
+.tools-list { margin-top: 8px; }
+.toggle-group .link-btn { margin-left: 8px; }

@@ -11,6 +11,8 @@ export interface Song {
   relPath: string;
   size: number;
   title: string;
+  /** Last-modified time (≈ when it was put on the stick). */
+  mtimeMs: number;
 }
 
 /**
@@ -33,8 +35,12 @@ export interface QueueItem {
   progress: number;
   /** Friendly one-line error for the UI. */
   error?: string;
-  /** Raw tool output, shown on demand ("Details"). */
+  /** Raw tool output — kept in the main process; fetch with getQueueItemDetail. */
   errorDetail?: string;
+  /** Push messages omit errorDetail (it can be KBs per item); this says one exists. */
+  hasDetail?: boolean;
+  /** e.g. "1.2 MiB/s · 0:12 left" while downloading. */
+  progressNote?: string;
   /** Final file name used on the USB (set once copied). */
   usbFilename?: string;
   /** Repair: damaged file on the stick this download replaces once copied. */
@@ -210,11 +216,14 @@ export type AppRPC = {
       // Destructive actions name the stick the user was looking at; they are
       // refused if a different stick is selected by the time they run.
       deleteSong:           { params: { relPath: string; driveId?: string }; response: Ok };
+      deleteSongs:          { params: { relPaths: string[]; driveId?: string }; response: { deleted: number; error?: string } };
+      openUsbFolder:        { params: Empty; response: Ok };
       checkUsbHealth:       { params: Empty; response: UsbStatus };
       repairUsb:            { params: { driveId?: string }; response: Started };
       formatUsb:            { params: { driveId?: string }; response: Started };
       // YouTube
-      searchYoutube:        { params: { query: string }; response: SearchResponse };
+      /** `count`: how many search results (12 by default; "More results" asks for more). */
+      searchYoutube:        { params: { query: string; count?: number }; response: SearchResponse };
       /** Resolves the stream; `path` is then played via the local server. */
       getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { path?: string; error?: string; errorCode?: string } };
       // Queue
@@ -223,6 +232,9 @@ export type AppRPC = {
       retryQueueItem:       { params: { id: string }; response: Ok };
       removeQueueItem:      { params: { id: string }; response: Ok };
       clearFinished:        { params: Empty; response: Ok };
+      retryAllFailed:       { params: Empty; response: { retried: number } };
+      cancelAllWaiting:     { params: Empty; response: { cancelled: number } };
+      getQueueItemDetail:   { params: { id: string }; response: { detail: string } };
       /** Connection is back: resume downloads paused for the network now. */
       resumeDownloads:      { params: Empty; response: Ok };
       getQueue:             { params: Empty; response: QueueItem[] };
@@ -230,12 +242,18 @@ export type AppRPC = {
       getBackupList:        { params: Empty; response: BackupSong[] };
       removeFromBackup:     { params: { id: string }; response: Ok };
       restoreFromBackup:    { params: { ids: string[] }; response: { added: number; skipped: number } };
+      /** Saves History to Documents and shows it in Explorer. */
+      exportHistory:        { params: Empty; response: { path?: string; error?: string } };
+      /** Asks for a file, merges it into History. */
+      importHistory:        { params: Empty; response: { added: number; error?: string } };
       // Settings / tools
       getSettings:          { params: Empty; response: AppSettings };
       setTheme:             { params: { theme: Theme }; response: Empty };
       getToolsStatus:       { params: Empty; response: ToolsStatus };
       /** Starts a check; progress/outcome arrive as `toolsStatusChanged`. */
       checkToolUpdates:     { params: Empty; response: Started };
+      checkAppUpdate:       { params: Empty; response: { available: boolean; version?: string; error?: string } };
+      openLogsFolder:       { params: Empty; response: Ok };
       // App update / closing
       applyUpdate:          { params: Empty; response: Ok };
       /** Close even though a copy/repair is still running. */
@@ -249,7 +267,7 @@ export type AppRPC = {
     requests: Empty;
     messages: {
       queueUpdated:       { items: QueueItem[] };
-      queueProgress:      { id: string; progress: number; status: QueueStatus };
+      queueProgress:      { id: string; progress: number; status: QueueStatus; note?: string };
       usbStatusChanged:   { status: UsbStatus };
       toolsStatusChanged: { status: ToolsStatus };
       backupChanged:      Empty;

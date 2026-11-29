@@ -30,7 +30,10 @@ import type { DriveInfo, RepairResult, Song, UsbActivity, UsbHealth, UsbPhase, U
 import { AppError, usbFsError, userMessage } from './errors';
 import { detectDrives, scanAudioFiles, type DriveInternal } from './usb';
 import { cleanupPartials, deleteFromUsb, ejectDrive } from './usbWriter';
-import { checkUsbHealth, type HealthResult } from './health';
+import { checkUsbHealth, type HealthResult, type FileVerdicts } from './health';
+import { JsonStore, isObj } from './store';
+import { LOCAL_DIR } from './paths';
+import { join } from 'path';
 import { repairUsb, formatUsb } from './repair';
 import { settings, backup, applyHistoryFixes, rememberDrive } from './data';
 
@@ -43,6 +46,18 @@ const TRANSITIONS: Record<UsbPhase, UsbPhase[]> = {
   formatting: ['absent'],
 };
 const MAINTENANCE: readonly UsbPhase[] = ['ejecting', 'repairing', 'formatting'];
+
+/** Health verdicts per stick (most recent 5 sticks). Disposable: losing it only costs a re-check. */
+const verdictStore = new JsonStore<Record<string, FileVerdicts>>(join(LOCAL_DIR, 'health-cache.json'), () => ({}),
+  raw => (isObj(raw) ? (raw as Record<string, FileVerdicts>) : null), 2000);
+function saveVerdicts(driveId: string, v: FileVerdicts): void {
+  verdictStore.update(all => {
+    delete all[driveId];
+    all[driveId] = v;
+    const ids = Object.keys(all);
+    for (const id of ids.slice(0, Math.max(0, ids.length - 5))) delete all[id];
+  });
+}
 
 // --------------------------------------------------------------------------
 // FIFO lock
@@ -341,8 +356,10 @@ export class UsbController {
   // ── health ─────────────────────────────────────────────────────────────
 
   private async computeHealth(drive: DriveInternal, songs: Song[], scanErrors: number, signal: AbortSignal,
-    yieldLock?: () => Promise<void>): Promise<HealthResult> {
-    const res = await checkUsbHealth(drive, songs, scanErrors, backup.get(), settings.get().knownDriveIds ?? [], signal, yieldLock);
+    yieldLock?: () => Promise<void>, useCache = false): Promise<HealthResult> {
+    const res = await checkUsbHealth(drive, songs, scanErrors, backup.get(), settings.get().knownDriveIds ?? [], signal, yieldLock,
+      useCache ? verdictStore.get()[drive.id] ?? {} : {});
+    if (!signal.aborted && drive.readable) saveVerdicts(drive.id, res.verdicts);
     if (res.historyFixes.length && !signal.aborted) { applyHistoryFixes(res.historyFixes); this.cb.onHistoryChanged(); }
     return res;
   }
@@ -363,7 +380,7 @@ export class UsbController {
         this.activity = 'health';
       };
       const res = drive.readable
-        ? await this.withUsb('health', () => this.computeHealth(drive, this.songs, this.lastScanErrors, ctrl.signal, yieldLock))
+        ? await this.withUsb('health', () => this.computeHealth(drive, this.songs, this.lastScanErrors, ctrl.signal, yieldLock, true))
         : await this.computeHealth(drive, [], 0, ctrl.signal); // unreadable: report only, nothing is read
       // Pulled out mid-check? Read errors would look like damage — discard.
       const stillThere = (await detectDrives())?.some(d => d.id === drive.id) ?? true;
@@ -400,6 +417,27 @@ export class UsbController {
     await this.afterWrite();
     this.cb.onSpaceFreed();
   }
+
+  /** Delete several songs in one pass (one lock, one rescan). */
+  async deleteSongs(relPaths: string[], expectedDriveId?: string): Promise<number> {
+    this.assertSameDrive(expectedDriveId);
+    let deleted = 0;
+    await this.withUsb('delete', async drive => {
+      if (expectedDriveId && drive.id !== expectedDriveId) throw new AppError('usb-absent', 'The USB changed — nothing was deleted.');
+      for (const rel of relPaths) {
+        try { await deleteFromUsb(drive.path, rel); deleted++; } catch (e) { console.warn('[usb] delete failed:', rel, e); }
+      }
+      const gone = new Set(relPaths);
+      this.songs = this.songs.filter(s => !gone.has(s.relPath));
+      this.songsVersion++;
+    });
+    await this.afterWrite();
+    this.cb.onSpaceFreed();
+    return deleted;
+  }
+
+  /** Path of the ready stick (for "Open in Explorer"). */
+  readyPath(): string | null { return this.phase === 'ready' ? this.drive?.path ?? null : null; }
 
   /**
    * Exclusive maintenance: blocks new operations immediately, waits for the

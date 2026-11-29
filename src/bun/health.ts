@@ -104,10 +104,19 @@ export async function checkAudioFile(path: string, size: number): Promise<string
 // The check
 // --------------------------------------------------------------------------
 
+/**
+ * Per-file results from earlier checks, keyed by lower-case relPath. A file
+ * whose size and modified time are unchanged isn't read again — re-plugging
+ * a big stick costs a directory scan instead of thousands of reads.
+ */
+export type FileVerdicts = Record<string, { size: number; mtimeMs: number; reason: string | null }>;
+
 export interface HealthResult {
   health: UsbHealth;
   /** History entries whose stored file name should be updated. */
   historyFixes: { id: string; filename: string }[];
+  /** Fresh per-file verdicts to cache for next time. */
+  verdicts: FileVerdicts;
 }
 
 export async function checkUsbHealth(
@@ -119,11 +128,15 @@ export async function checkUsbHealth(
   signal: AbortSignal,
   /** Called between batches so a waiting copy/delete can use the stick first. */
   yieldLock: () => Promise<void> = async () => {},
+  /** Previous verdicts for this stick (omit to re-read every file, e.g. during repair). */
+  cached: FileVerdicts = {},
 ): Promise<HealthResult> {
+  const verdicts: FileVerdicts = {};
   const now = Date.now();
   if (!drive.readable) {
     return {
       historyFixes: [],
+      verdicts: {},
       health: {
         checkedAt: now, state: 'unreadable', knownDrive: true, fsErrors: true,
         junk: [], damaged: [], recoverable: [],
@@ -190,7 +203,13 @@ export async function checkUsbHealth(
     if (i % 16 === 0) { await yieldLock(); if (signal.aborted) break; }
     const batch = songs.slice(i, i + CONC);
     const reasons = await Promise.all(batch.map(async s => {
-      const r = await checkAudioFile(join(root, s.relPath), s.size);
+      const key = s.relPath.toLowerCase();
+      const prev = cached[key];
+      const r = prev && prev.size === s.size && prev.mtimeMs === s.mtimeMs
+        ? prev.reason
+        : await checkAudioFile(join(root, s.relPath), s.size);
+      // Read errors are not a property of the file — don't remember them.
+      if (!r || !/read error|cannot be opened/.test(r)) verdicts[key] = { size: s.size, mtimeMs: s.mtimeMs, reason: r };
       if (r) return r;
       // Its .webm source is still there: conversion may have been cut short.
       // Only flagged when we can re-download it, and repair replaces it only
@@ -236,6 +255,7 @@ export async function checkUsbHealth(
 
   return {
     historyFixes,
+    verdicts,
     health: {
       checkedAt: now,
       state: fsErrors || damaged.length ? 'damaged' : junk.length || recoverable.length ? 'warn' : 'ok',

@@ -115,9 +115,11 @@ sweepOrphans(new Set(queue.map(i => i.id)));
 export interface QueueDeps {
   usb: UsbController;
   onChange: (items: QueueItem[]) => void;
-  onProgress: (id: string, progress: number, status: QueueStatus) => void;
+  onProgress: (id: string, progress: number, status: QueueStatus, note?: string) => void;
   /** A song was added to History (refresh the UI's History / "On USB" states). */
   onHistoryChanged: () => void;
+  /** Copying finished with nothing left to copy (n songs copied in this run). */
+  onBatchCopied: (n: number) => void;
 }
 
 let deps: QueueDeps | null = null;
@@ -127,9 +129,15 @@ export function initQueue(d: QueueDeps): void {
   kick();
 }
 
+/** What the UI gets: no raw error text (KBs per item); it asks for it on demand. */
+function forUi(i: QueueItem): QueueItem {
+  const { errorDetail, ...rest } = i;
+  return { ...rest, hasDetail: !!errorDetail };
+}
+
 function notify(immediate = false): void {
   store.set(queue, { immediate });
-  deps?.onChange(queue.map(i => ({ ...i })));
+  deps?.onChange(queue.map(forUi));
 }
 
 /**
@@ -149,12 +157,13 @@ function transition(item: QueueItem, to: QueueStatus, patch: Partial<Omit<QueueI
 
 const lastProgressSent = new Map<string, number>();
 /** Progress within the current status: light message, no disk write. */
-function progress(item: QueueItem, pct: number): void {
+function progress(item: QueueItem, pct: number, note?: string): void {
   item.progress = Math.round(pct);
+  item.progressNote = note;
   const now = Date.now();
   if (now - (lastProgressSent.get(item.id) ?? 0) < 250 && pct < 100) return;
   lastProgressSent.set(item.id, now);
-  deps?.onProgress(item.id, item.progress, item.status);
+  deps?.onProgress(item.id, item.progress, item.status, note);
 }
 
 const isLive = (item: QueueItem) => queue.includes(item);
@@ -163,7 +172,32 @@ const isLive = (item: QueueItem) => queue.includes(item);
 // Public API
 // --------------------------------------------------------------------------
 
-export function getQueue(): QueueItem[] { return queue.map(i => ({ ...i })); }
+export function getQueue(): QueueItem[] { return queue.map(forUi); }
+
+export function getQueueItemDetail(id: string): string {
+  return queue.find(i => i.id === id)?.errorDetail ?? '';
+}
+
+/** Retry every failed song (and cancelled ones the user wants back) in one go. */
+export function retryAllFailed(): number {
+  let n = 0;
+  for (const i of queue) {
+    if (i.status !== 'error') continue;
+    attempts.delete(i.id);
+    toolFailures.delete(i.id);
+    Object.assign(i, { status: findStagedFile(i.id) ? 'waiting-usb' : 'pending', progress: 0, error: undefined, errorDetail: undefined });
+    n++;
+  }
+  if (n) { notify(); kick(); }
+  return n;
+}
+
+/** Cancel everything not yet started or waiting for the stick (in-flight work finishes or is cancelled too). */
+export function cancelAllWaiting(): number {
+  const ids = queue.filter(i => i.status === 'pending' || i.status === 'waiting-usb').map(i => i.id);
+  for (const id of ids) cancelQueueItem(id);
+  return ids.length;
+}
 
 export interface NewItem { url: string; title: string; thumbnail?: string; replaceRelPath?: string; replaceDriveId?: string }
 
@@ -311,10 +345,10 @@ async function downloadOne(item: QueueItem): Promise<'next' | 'stop'> {
   try {
     await downloadToStaging({
       id: item.id, youtubeUrl: item.youtubeUrl, signal: ctrl.signal,
-      onProgress: (stage, pct) => {
+      onProgress: (stage, pct, note) => {
         if (ctrl.signal.aborted || !isLive(item)) return;
-        if (stage === 'converting' && item.status === 'downloading') transition(item, 'converting', { progress: 0 });
-        else progress(item, pct);
+        if (stage === 'converting' && item.status === 'downloading') transition(item, 'converting', { progress: 0, progressNote: undefined });
+        else progress(item, pct, note);
       },
     });
     if (ctrl.signal.aborted || !isLive(item)) return 'next';
@@ -378,6 +412,7 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
 // --------------------------------------------------------------------------
 
 let copyRunning = false;
+let copiedThisRun = 0;
 
 async function runCopies(): Promise<void> {
   if (copyRunning || !deps) return;
@@ -386,10 +421,16 @@ async function runCopies(): Promise<void> {
     while (deps.usb.writableDrive()) {
       const item = queue.find(i => i.status === 'waiting-usb' && !i.error);
       if (!item) break;
-      if ((await copyOne(item)) === 'stop') break;
+      const before = item.status;
+      const r = await copyOne(item);
+      if (before === 'waiting-usb' && item.status === 'complete') copiedThisRun++;
+      if (r === 'stop') break;
     }
   } finally {
     copyRunning = false;
+    // Everything that could be copied has been: tell the user once.
+    const stillComing = queue.some(i => ['pending', 'downloading', 'converting', 'copying'].includes(i.status) || (i.status === 'waiting-usb' && !i.error));
+    if (copiedThisRun && !stillComing) { deps.onBatchCopied(copiedThisRun); copiedThisRun = 0; }
   }
 }
 

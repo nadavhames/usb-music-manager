@@ -132,7 +132,7 @@ export function interpretLink(raw: string): { target: string; isPlaylist: boolea
  * Starting a new search kills the previous yt-dlp process (saves CPU on
  * slow machines when the user types a new query quickly).
  */
-export async function searchYoutube(query: string): Promise<SearchOutcome> {
+export async function searchYoutube(query: string, count = 12): Promise<SearchOutcome> {
   searchAbort?.abort();
   const ctrl = new AbortController();
   searchAbort = ctrl;
@@ -140,7 +140,8 @@ export async function searchYoutube(query: string): Promise<SearchOutcome> {
   const q = query.trim().slice(0, 300);
   const isLink = isUrl(q);
   const link = isLink ? interpretLink(q) : null;
-  const target = link ? link.target : `ytsearch12:${q}`;
+  const n = Math.max(1, Math.min(60, Math.round(count)));
+  const target = link ? link.target : `ytsearch${n}:${q}`;
 
   try {
     return await withTools(async t => {
@@ -300,7 +301,7 @@ export interface DownloadOptions {
   id: string;
   youtubeUrl: string;
   signal: AbortSignal;
-  onProgress: (stage: 'downloading' | 'converting', pct: number) => void;
+  onProgress: (stage: 'downloading' | 'converting', pct: number, note?: string) => void;
 }
 
 export function stagingDirFor(id: string): string { return join(STAGING_DIR, id); }
@@ -371,9 +372,11 @@ async function runDownload(opts: DownloadOptions, source: string[]): Promise<str
 
     function onLine(line: string): void {
       if (line.startsWith('UMMPROG')) {
-        const pct = parseFloat(line.slice(7).replace('%', '').trim());
+        const [pctStr = '', speed = '', eta = ''] = line.slice(7).split('|').map(x => x.trim());
+        const pct = parseFloat(pctStr.replace('%', ''));
         if (!Number.isFinite(pct)) return;
-        onProgress('downloading', Math.min(100, pct));
+        const parts = [/\d/.test(speed) ? speed.replace(/iB/, 'B') : '', /\d/.test(eta) && eta !== '00:00' ? `${eta.replace(/^00:/, '')} left` : ''];
+        onProgress('downloading', Math.min(100, pct), parts.filter(Boolean).join(' · ') || undefined);
         if (pct >= 100 && stage === 'downloading') { stage = 'converting'; onProgress('converting', 0); }
       } else if (line.startsWith('UMMFILE ')) {
         finalPath = line.slice(8).trim();
@@ -392,7 +395,7 @@ async function runDownload(opts: DownloadOptions, source: string[]): Promise<str
       '-P', `home:${out}`, '-P', `temp:${work}`,
       '-o', 'audio.%(ext)s',
       '--newline', '--progress',
-      '--progress-template', 'download:UMMPROG %(progress._percent_str)s',
+      '--progress-template', 'download:UMMPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
       '--print', 'after_move:UMMFILE %(filepath)s',
       ...source,
     ], {
