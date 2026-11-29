@@ -31,24 +31,39 @@ function historyFor(key: string): BackupSong | undefined {
   return historyIndex.map.get(key);
 }
 
-let onUsb: { from: Song[]; set: Set<string> } | null = null;
-/** Lower-cased relative paths of the songs on the stick (History stores relative paths). */
-function onUsbSet(): Set<string> {
-  if (onUsb?.from !== state.songs) onUsb = { from: state.songs, set: new Set(state.songs.map(s => s.relPath.toLowerCase())) };
-  return onUsb.set;
+/**
+ * Which file on the stick each History song is, and the other way round.
+ * A History song can be on the stick under any name it could have had: the
+ * stored file name, or the names the old app (v0.0.x) used. Rebuilt only when
+ * the song list or History is replaced.
+ */
+interface Match { songs: Song[]; backup: BackupSong[]; fileOf: Map<BackupSong, Song>; historyOf: Map<Song, BackupSong> }
+let match: Match | null = null;
+function matched(): Match {
+  if (match?.songs === state.songs && match.backup === state.backup) return match;
+  const byPath = new Map<string, Song>();
+  for (const s of state.songs) byPath.set(s.relPath.toLowerCase(), s);
+  const fileOf = new Map<BackupSong, Song>();
+  const historyOf = new Map<Song, BackupSong>();
+  for (const b of state.backup) {
+    for (const n of [b.filename, `${legacyName(b.title)}.mp3`, `${safeName(b.title)}.mp3`, `Music/${safeName(b.title)}.mp3`]) {
+      const s = byPath.get(n.toLowerCase());
+      if (!s) continue;
+      fileOf.set(b, s);
+      if (!historyOf.has(s)) historyOf.set(s, b);
+      break;
+    }
+  }
+  match = { songs: state.songs, backup: state.backup, fileOf, historyOf };
+  return match;
 }
 
-const onUsbMemo = new WeakMap<BackupSong, { set: Set<string>; v: boolean }>();
 /** Is this History song on the stick under any name it could have (incl. the old app's naming)? */
-export function isOnUsb(b: BackupSong): boolean {
-  const set = onUsbSet();
-  const m = onUsbMemo.get(b);
-  if (m && m.set === set) return m.v;
-  const v = [b.filename, `${legacyName(b.title)}.mp3`, `${safeName(b.title)}.mp3`, `Music/${safeName(b.title)}.mp3`]
-    .some(n => set.has(n.toLowerCase()));
-  onUsbMemo.set(b, { set, v });
-  return v;
-}
+export function isOnUsb(b: BackupSong): boolean { return matched().fileOf.has(b); }
+/** The file on the stick for a History song, if it's there. */
+export function usbFileOf(b: BackupSong): Song | undefined { return matched().fileOf.get(b); }
+/** The History entry for a file on the stick (none for files the app didn't add, e.g. copied by hand). */
+export function historyOf(s: Song): BackupSong | undefined { return matched().historyOf.get(s); }
 
 export type AddState = 'queued' | 'on-usb' | 'none';
 /** What "Add to USB" should say for a YouTube video. */

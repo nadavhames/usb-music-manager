@@ -207,6 +207,28 @@ code {
 .toggle-btn:hover:not(.active) { background: var(--surface-2); color: var(--text); }
 .toggle-btn.active { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
 
+/* Segmented filter ("My songs": All · On USB · Not on USB). Quieter than the
+   theme toggle: the chosen part is tinted like the active nav item. */
+.segmented {
+  display: inline-flex; flex-shrink: 0;
+  height: var(--control-h); padding: 2px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  background: var(--surface);
+}
+.seg-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 0 10px;
+  border: none; border-radius: var(--r-sm);
+  background: none; color: var(--text-muted);
+  font-size: var(--fs-sm); font-weight: 500; white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--t), color var(--t);
+}
+.seg-btn:hover:not([aria-pressed="true"]) { background: var(--surface-2); color: var(--text); }
+.seg-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.seg-btn:focus-visible { outline-offset: 0; }
+.seg-count { font-size: var(--fs-xs); font-weight: 400; }
+
 /* On/off switch. The knob moves with transform only. */
 .switch {
   position: relative; flex-shrink: 0;
@@ -395,6 +417,10 @@ code {
 .usb-sub  { font-size: var(--fs-xs); line-height: 18px; color: var(--text-muted); }
 .usb-busy { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--warn); }
 .usb-busy .i { width: 14px; height: 14px; }
+/* The "done" moment: shown once with Safely remove turned primary (one short fade-in, no loop) */
+.usb-done { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--ok); animation: rise 200ms ease-out both; }
+.usb-done .i { width: 14px; height: 14px; }
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 .usb-eject { width: 100%; }
 .drive-select { width: 100%; padding: 0 6px; font-weight: 600; }
 
@@ -455,25 +481,54 @@ code {
 }
 .row:hover { background: var(--surface-2); }
 .row-thumb {
+  display: block;
   width: 64px; height: 36px; flex-shrink: 0;
   border-radius: var(--r-sm); object-fit: cover; background: var(--surface-3);
 }
+/* Find music: the thumbnail is the preview button. The play icon shows on
+   hover and focus; the previewing row always shows stop. */
+.thumb-btn {
+  position: relative; flex-shrink: 0;
+  width: 64px; height: 36px; padding: 0;
+  border: none; border-radius: var(--r-sm);
+  background: none; cursor: pointer;
+}
+.thumb-btn:focus-visible { outline-offset: 1px; }
+.thumb-overlay {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--r-sm);
+  background: var(--scrim); color: var(--on-accent);
+  opacity: 0;
+  transition: opacity var(--t);
+}
+.thumb-overlay .i {
+  width: 24px; height: 24px; padding: var(--sp-1);
+  border-radius: 50%; background: var(--accent-strong);
+}
+.row:hover .thumb-overlay, .thumb-btn:focus-visible .thumb-overlay, .thumb-btn[aria-pressed="true"] .thumb-overlay { opacity: 1; }
 .row-lead {
   display: inline-flex; align-items: center; justify-content: center;
   width: 36px; height: 36px; flex-shrink: 0;
   border-radius: var(--r-sm);
   background: var(--surface-2); color: var(--text-muted);
 }
+.row-lead.wide { width: 64px; } /* "My songs": lines up with the thumbnails */
 .row-body { flex: 1; min-width: 0; }
 .row-title { font-size: var(--fs-md); line-height: 20px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-meta  { font-size: var(--fs-xs); line-height: 18px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Line 2 in parts: the file name shrinks first (with "…"), the size never */
+.meta-parts { display: flex; }
+.meta-parts > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.meta-parts > span + span::before { content: '\00a0·\00a0'; }
+.meta-parts > .meta-file { flex-shrink: 1000; }
+.meta-parts > .meta-fixed { flex-shrink: 0; }
 .row-actions { display: flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+.icon-slot { width: var(--control-h); flex-shrink: 0; } /* keeps icon actions in columns */
 .row.playing .row-title { color: var(--accent); }
 .row.playing .row-lead { background: var(--accent-soft); color: var(--accent); }
 
 /* Fixed-width action slots so buttons line up from row to row */
-.btn-preview { min-width: 96px; }
-.btn-preview[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .add-slot { width: 128px; display: flex; justify-content: center; }
 .add-slot > .btn { width: 100%; }
 
@@ -529,7 +584,7 @@ code {
 
 .loading-state { flex-direction: row; justify-content: center; gap: 10px; }
 
-/* ---------- USB space (On my USB header) ---------- */
+/* ---------- USB space (the "My songs" header; the only place it's shown) ---------- */
 .space-card {
   min-width: 240px; max-width: 100%;
   padding: var(--sp-2) var(--sp-3);
@@ -568,6 +623,9 @@ code {
 .menu-items [role="menuitem"] { padding-left: calc(var(--sp-3) + 16px + var(--sp-2)); }
 .menu-items hr { border: none; border-top: 1px solid var(--border); margin: var(--sp-1) 0; }
 .menu-items .section-label { padding: var(--sp-2) var(--sp-3) var(--sp-1); }
+/* One shared menu for the rows' "⋯", placed next to the button that opened it (library.ts) */
+.menu-items.row-menu { position: fixed; top: 0; right: 0; min-width: 200px; }
+.menu-items.row-menu [role="menuitem"] { padding-left: var(--sp-3); }
 
 /* ---------- Settings ---------- */
 .settings-body {
@@ -586,7 +644,6 @@ code {
 .setting-text { flex: 1; min-width: 0; }
 .setting-stack { display: flex; flex-direction: column; gap: var(--sp-2); }
 .setting-note { margin: var(--sp-2) var(--sp-1) 0; }
-.setting-links { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-5); margin-top: var(--sp-3); padding: 0 var(--sp-1); font-size: var(--fs-xs); }
 .tools-list { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-2); }
 .tool-row {
   display: flex; align-items: center; gap: var(--sp-3);
@@ -607,6 +664,7 @@ code {
 .now-playing { display: flex; flex-direction: column; min-width: 0; max-width: 260px; }
 .now-playing-label { font-size: var(--fs-xs); line-height: 16px; color: var(--text-muted); }
 .now-playing-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now-playing-artist { font-weight: 400; color: var(--text-muted); }
 .player-bar audio { flex: 1; height: var(--control-h); min-width: 160px; }
 
 /* ---------- Dialog ---------- */
@@ -624,6 +682,10 @@ code {
 .modal-title { font-size: var(--fs-lg); line-height: 24px; font-weight: 600; margin-bottom: var(--sp-2); }
 .modal-body { color: var(--text-muted); margin-bottom: var(--sp-5); overflow-wrap: anywhere; }
 .modal-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+/* Report a problem: the best way is the dialog's button; the others are links under "Other ways" */
+.report-privacy { margin-top: var(--sp-2); }
+.report-other { margin: calc(-1 * var(--sp-2)) 0 var(--sp-5); }
+.report-links { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-5); margin-top: var(--sp-2); }
 
 /* ---------- Toasts ---------- */
 .toasts {
@@ -659,7 +721,7 @@ body:has(#player-bar:not([hidden])) .toasts { bottom: 72px; }
   .add-slot { width: 120px; }
 }
 @media (max-width: 640px) {
-  .row-thumb { display: none; }
+  .row > .row-thumb { display: none; } /* the preview thumbnail (a button) stays */
 }
 
 /* Reduced motion (also a hint for low-end PCs): no animations */

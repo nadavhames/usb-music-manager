@@ -7,6 +7,7 @@ import { ADD_LABELS, addState } from '../lookups';
 import { defineView, whenShown } from '../nav';
 import { isPlaying, playPreview, stopPlayer } from '../player';
 import { loadPref, savePref, state, subscribe } from '../store';
+import { icon } from '../icons';
 import { codeChip, emptyState, label, loadingState, pill, setLabel, thumbImg, toastProblem } from '../ui';
 
 // ============================================================
@@ -105,14 +106,15 @@ function resultRow(r: YoutubeSearchResult, i: number): string {
   const add = st === 'none'
     ? `<button class="btn btn-secondary" data-action="add" aria-label="Add ${title} to USB">${label(ADD_LABELS.none, 'download')}</button>`
     : pill(ADD_LABELS[st], st === 'on-usb' ? 'ok' : 'info', 'check');
+  // The thumbnail is the preview button: a play icon on hover and focus, a stop icon while it plays.
+  const tip = previewing ? 'Stop preview' : `Preview ${title}`;
   return `<div class="row" data-idx="${i}">
-      ${thumbImg(r.thumbnail)}
+      <button class="thumb-btn" data-action="preview" aria-pressed="${previewing}" aria-label="${tip}" title="${previewing ? 'Stop preview' : 'Preview'}">${thumbImg(r.thumbnail)}<span class="thumb-overlay">${previewing ? icon.stop : icon.play}</span></button>
       <div class="row-body">
         <div class="row-title" title="${title}">${title}</div>
         <div class="row-meta">${esc([r.channelName, r.duration].filter(Boolean).join(' · '))}</div>
       </div>
       <div class="row-actions">
-        <button class="btn btn-ghost btn-preview" data-action="preview" aria-pressed="${previewing}" aria-label="${previewing ? 'Stop preview of' : 'Preview'} ${title}">${previewing ? label('Stop', 'stop') : label('Preview', 'play')}</button>
         <span class="add-slot">${add}</span>
       </div>
     </div>`;

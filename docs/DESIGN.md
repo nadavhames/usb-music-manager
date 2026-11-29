@@ -75,12 +75,20 @@ error details.
 ```
 
 - Every view has the same 64px header: `h1` on the left, and on the right the
-  one thing the view is about. That's the search box (Find music), the space
-  meter (On my USB) and "Add N missing songs to USB" (History). No subtitles.
-- The toolbar is the same on On my USB, Downloads and History: muted count
-  text on the left ("9 songs · 41.2 MB"), then the filter box, batch buttons
-  and the "More options" menu on the right. It's hidden when the list is
-  empty.
+  one thing the view is about. That's the search box (Find music), and on
+  My songs the space meter plus "Add N missing songs to USB" (shown only
+  while History songs are missing from the USB, or to say "Plug in your USB
+  to add them"). No subtitles.
+- **Free space is shown in one place:** the space card on My songs. The
+  sidebar's USB panel shows only the USB's name and status ("Ready", "Full",
+  "Locked (write-protected)", "Needs repair"). Notices that are about space
+  (USB full, on My songs and on Downloads) offer "Free up space…".
+- The toolbar is the same on My songs and Downloads: muted count text on the
+  left ("9 songs · 41.2 MB"), then the filter box, batch buttons and the
+  "More options" menu on the right. On My songs, while a USB is readable and
+  there is History, the segmented filter "All · On USB · Not on USB" (with
+  counts, which follow the filter box) takes the count text's place. It's
+  hidden when the list is empty.
 - Notices sit between the header and the toolbar, in the gutter.
 
 ## Components
@@ -91,9 +99,10 @@ error details.
 | --- | --- | --- |
 | Primary | `.btn.btn-primary` | The one main action of an area (header, notice, dialog, empty state, player bar). **At most one per area** |
 | Secondary | `.btn.btn-secondary` | Every other labelled action, including per-row actions such as "Add to USB" and "Retry" |
-| Ghost | `.btn.btn-ghost` | Low-emphasis labelled actions next to a stronger one ("Preview", "Select all") |
+| Ghost | `.btn.btn-ghost` | Low-emphasis labelled actions next to a stronger one ("Select all") |
 | Danger | `.btn.btn-danger` | The confirming step of a destructive action ("Delete", "Delete selected…"). It takes the primary's place |
 | Icon | `.btn-icon` (+ `.danger`) | Repeated per-row actions: play/pause, delete, cancel, remove, close, "More options". Always has an `aria-label` and a `title` |
+| Thumbnail | `.thumb-btn` | Find music: the result's thumbnail is its preview button. A play icon shows on row hover and focus; the previewing row always shows stop. `aria-label` "Preview <title>" / "Stop preview", `aria-pressed` |
 | Link | `.link-btn` | Inline text actions: "Details", "Clear", the report links in Settings |
 
 - All buttons are 32px high with 13px/500 text. There are no small or large
@@ -101,11 +110,13 @@ error details.
 - **Order in a group:** links, then secondary, then the primary (or danger)
   last, on the right. Dialogs read "Cancel" then the confirm button.
 - **In a row:** labelled actions first, inside fixed-width slots so they line
-  up from row to row. The remove, cancel or delete icon always comes last.
+  up from row to row. The remove, cancel or delete icon comes last, followed
+  only by the row's "More options" (⋯). At most two visible actions per row,
+  plus a quiet one; a rare action (Remove from History…) goes in the ⋯ menu.
+  Empty `.icon-slot`s keep the icon columns aligned when a row has fewer.
 - **Icons on labelled buttons** only when the icon repeats one the user
   already knows from the nav or a row: Find music (search), Add to USB
-  (download), Preview/Stop (play/stop), Retry (retry), Safely remove
-  (eject), Delete selected (trash).
+  (download), Retry (retry), Safely remove (eject), Delete selected (trash).
 - **States** are the same on every control: hover changes the background,
   `:active` moves it down 1px, `:focus-visible` shows a 2px accent ring,
   disabled is 50% opacity, and busy (`aria-busy`) is disabled plus a spinner
@@ -125,6 +136,14 @@ error details.
   report. It sits under the message it belongs to.
 - **Status line in a row**: `--fs-xs`, coloured by tone with `.tone-*`.
   Running is info, done is ok, failed is bad, and plain waiting is muted.
+- **Segmented filter** (`.segmented` > `.seg-btn[aria-pressed]`): a choice of
+  what a list shows ("All · On USB · Not on USB"). Quieter than the theme
+  toggle: the chosen part is tinted like the active nav item (`--accent-soft`
+  and `--accent`), with a muted count.
+- **Done moment** (`.usb-done`): when everything queued has been copied, the
+  sidebar says "All songs copied" (ok tone, check icon) and Safely remove
+  turns primary, until the user ejects, adds songs or the USB goes away. One
+  short fade-in, no loop.
 - **Spinner** (`.spinner`): the only loading indicator. It takes the text
   colour around it. Don't show a spinner next to a progress bar for the
   same thing.
@@ -160,16 +179,28 @@ full width at the top (`.notice.banner`).
 ### Rows
 
 ```
-[lead 64×36 thumb or 36×36 icon tile]  Title (14/500, one line, ellipsis)   [slots…] [icon]
-                                       Meta (12, muted: "Daft Punk · 3:10")
+[lead 64×36 thumb or icon tile]  Title (14/500, one line, ellipsis)   [status/action slot] [icons…] [⋯]
+                                 Meta (12, muted: "Daft Punk · Discovery · 4.2 MB")
 ```
 
 - Every list uses `.row` with the same padding, the same bottom border and
   the same hover background (`--surface-2`). Selected rows use
   `--accent-soft`.
-- Lead: a YouTube thumbnail (Find music, Downloads, History) or a 36px icon
-  tile (On my USB). In select mode, a checkbox takes the lead's place.
+- Lead: a YouTube thumbnail (Find music, Downloads, and History songs on
+  My songs) or an icon tile (files on the USB that the app didn't add; 64px
+  wide on My songs so titles line up). In select mode, a checkbox takes the
+  lead's place.
 - The playing row turns its title and lead tile to the accent.
+- **Songs on My songs:** line 1 is the ID3 tag title, else the History title,
+  else the file name. Line 2 is artist · album · folder or file name · size,
+  skipping what's missing; the file name appears only when it adds something
+  (it isn't just the title or "artist - title", compared loosely) and
+  truncates first. A History song that isn't on the USB reads "Not on your
+  USB · Added <date>". The row's tooltip lists every detail. A row without
+  tags looks as it always did.
+- **Status slot (My songs):** "On your USB" (ok pill), "Added" (info pill,
+  already in Downloads) or the "Add to USB" button, in the same fixed slot.
+  With no History at all, the slot is left out.
 
 ### Dialogs, menus, toasts
 
@@ -178,7 +209,12 @@ full width at the top (`.notice.banner`).
   `tone: 'danger'`, and focus starts on Cancel. When the confirm label
   starts with "Cancel…", rename the other button (`cancel: 'Keep them'`).
 - **Menu** ("More options"): 32px items, radio items show a check, and
-  actions are aligned with the radio labels.
+  actions are aligned with the radio labels. Rows share one menu
+  (`#row-menu`), placed next to the ⋯ that opened it; Escape or a click
+  elsewhere closes it and focus returns to the ⋯.
+- **Choice dialog** ("Report a problem…"): the best way is the primary button
+  (email when the build has a support address, otherwise copying the report);
+  the other ways are links under an "Other ways" section label.
 - **Toast** (`toast`, `toastProblem`, `outcome`): one surface card,
   bottom right, three at most. Errors get the alert icon and the problem
   code in brackets.
@@ -203,14 +239,20 @@ full width at the top (`.notice.banner`).
 
 - **Sentence case** everywhere: titles, buttons, menu items and section
   labels (the uppercase look is CSS). Screen names keep their capitals:
-  Find music, On my USB, Downloads, History, Settings. When you refer to one
-  in text, put it in curly quotes: open “On my USB”.
+  Find music, My songs, Downloads, Settings. When you refer to one in text,
+  put it in curly quotes: open “My songs”.
 - **One word per thing:**
   - **USB** is the device ("your USB", "Plug in your USB"). Never "stick",
     "USB stick" or "drive", except when quoting Windows.
   - **Song** is what the user handles. Use "video" only where it's about
     YouTube itself.
-  - **History** is the list of everything ever added.
+  - **My songs** is the screen with every song: the ones on the USB and the
+    ones in History.
+  - **History** is the list of everything ever added. It's no longer a
+    screen: it's backed up in Settings → History (Export / Import…), its
+    songs show on My songs, and a row's ⋯ offers "Remove from History…".
+  - Short labels in a segmented filter may drop "your": "On USB", "Not on
+    USB". Everywhere else it's "On your USB" / "Not on your USB".
 - **One verb per action:**
 
   | Action | Words |
@@ -218,7 +260,7 @@ full width at the top (`.notice.banner`).
   | Download a song and copy it to the USB | **Add to USB** (also "Add all to USB", "Add 3 missing songs to USB") |
   | Already queued / already there | **Added** / **On your USB** |
   | Take a song off the USB | **Delete** (asks first) |
-  | Take an entry off a list (History, Downloads) | **Remove** |
+  | Take an entry off a list (History, Downloads) | **Remove** ("Remove from History…") |
   | Stop a download | **Cancel** |
   | Try a failed thing again | **Retry** (per song), **Try again** (search, setup) |
   | Hide a message | **Dismiss** |

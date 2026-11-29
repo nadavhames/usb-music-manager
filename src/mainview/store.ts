@@ -7,13 +7,16 @@ import type { AppSettings, BackupSong, QueueItem, Song, Theme, ToolsStatus, UsbS
 // subscribe and re-render (batched with `schedule`) only while they are shown.
 // ============================================================
 
-export type View = 'library' | 'search' | 'queue' | 'backup' | 'settings';
+/** 'library' is "My songs" (the USB's songs and History in one list). */
+export type View = 'library' | 'search' | 'queue' | 'settings';
 
 export interface PlayerState {
   kind: 'usb' | 'preview' | null;
   /** USB: the song's relPath. Preview: the YouTube URL. */
   key: string;
   title: string;
+  /** USB: from the file's tags, when it has them. */
+  artist: string;
   thumb: string;
   /** USB: the stick it plays from (playback stops if that stick goes away). */
   driveId: string;
@@ -32,7 +35,7 @@ export const state = {
   tools: null as ToolsStatus | null,
   settings: null as AppSettings | null,
   theme: 'system' as Theme,
-  player: { kind: null, key: '', title: '', thumb: '', driveId: '', failed: false } as PlayerState,
+  player: { kind: null, key: '', title: '', artist: '', thumb: '', driveId: '', failed: false } as PlayerState,
 };
 
 // ── Topics ──

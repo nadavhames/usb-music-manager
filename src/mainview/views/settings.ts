@@ -3,7 +3,7 @@ import { api } from '../api';
 import { el, esc, setAttr, setClass, setHidden, setHtml, setText } from '../dom';
 import { ago, plural } from '../format';
 import { defineView, whenShown } from '../nav';
-import { askEmailReport, askGithubReport, copyReport, saveReport } from '../report';
+import { openReportDialog } from '../report';
 import { state, subscribe } from '../store';
 import { outcome, pill, run } from '../ui';
 import { retrySetup } from '../banners';
@@ -62,7 +62,6 @@ function renderTools(): void {
 /** The parts that depend on the settings the main process sent. */
 export function renderAbout(): void {
   setText(el('app-version'), state.settings?.appVersion ?? '–');
-  setHidden(el('email-report-btn'), !state.settings?.support?.email);
   renderSound();
 }
 
@@ -120,16 +119,12 @@ export function initSettings(): void {
     const r = await run(() => api.importHistory(), { button: el<HTMLButtonElement>('import-history-btn') });
     if (r) outcome(!r.error, r.added ? `Added ${plural(r.added, 'song')} to your History` : 'Nothing new in that file', r, 'Couldn’t read that file.');
   });
-  el('open-logs-btn').addEventListener('click', () => void run(() => api.openLogsFolder()));
   const appUpdate = el<HTMLButtonElement>('check-app-update-btn');
   appUpdate.addEventListener('click', async () => {
     const r = await run(() => api.checkAppUpdate(), { button: appUpdate, label: 'Checking…' });
     if (r) outcome(!r.error, r.available ? `Version ${r.version ?? ''} is available. See the message at the top.` : 'You have the latest version', r, 'Couldn’t check for updates.');
   });
 
-  el('copy-report-btn').addEventListener('click', () => void copyReport());
-  el('email-report-btn').addEventListener('click', () => void askEmailReport());
-  el('save-report-btn').addEventListener('click', () => void saveReport());
-  el('github-report-btn').addEventListener('click', () => void askGithubReport());
+  el('report-btn').addEventListener('click', openReportDialog);
 }
 
