@@ -84,9 +84,11 @@ export function initBanners(): void {
       title: 'Close now?',
       body: closeReason === 'copy'
         ? 'The song being copied is left unfinished on your USB. It’s cleaned up and copied again next time.'
+        // Windows runs these itself and finishes them after the app closes (stopping
+        // one halfway is what leaves a USB unusable), so say what happens next.
         : closeReason === 'repair'
-          ? 'The app closes before the repair has finished. You can run it again later.'
-          : 'The app closes before formatting has finished. Your USB may not work until it’s formatted again.',
+          ? 'Windows finishes repairing your USB by itself. Leave it plugged in for a few more minutes. Next time you open the app, it checks the USB again.'
+          : 'Windows finishes formatting your USB by itself. Leave it plugged in for a few more minutes. Next time you open the app, “My songs” offers to put your songs back on it.',
       ok: 'Close now',
       cancel: 'Keep waiting',
     });
