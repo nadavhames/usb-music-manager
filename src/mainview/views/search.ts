@@ -148,12 +148,8 @@ function renderSummary(): void {
   }
 }
 
-/** "Click a cover to hear a preview" shows until the first preview. */
-let previewedOnce = loadPref('previewedOnce') === '1';
-
 function render(): void {
   renderRecent();
-  setHidden(el('preview-hint'), previewedOnce || !search.results.length || (search.searching && !search.loadingMore));
   const list = el('search-results');
   const { results } = search;
 
@@ -214,7 +210,6 @@ export function initSearch(): void {
     const r = search.results[Number(target.closest<HTMLElement>('.row[data-idx]')?.dataset['idx'])];
     if (!r) return;
     if (action === 'preview') {
-      if (!previewedOnce) { previewedOnce = true; savePref('previewedOnce', '1'); setHidden(el('preview-hint'), true); }
       if (isPlaying('preview', r.url)) stopPlayer(); // second click stops
       else void playPreview(r.url, r.title, r.thumbnail);
     }
