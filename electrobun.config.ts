@@ -20,6 +20,10 @@ export default {
 			mainview: {
 				entrypoint: "src/mainview/index.ts",
 				minify: true,
+				// The page loads it as a classic <script>: an IIFE keeps the
+				// module's top-level names off `window` (e.g. a `history`
+				// variable would otherwise collide with window.history).
+				format: "iife",
 			},
 		},
 		copy: {
