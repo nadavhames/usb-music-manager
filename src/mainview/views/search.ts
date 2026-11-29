@@ -18,6 +18,8 @@ const MAX_QUERY = 300;
 const PAGE = 12;
 const MAX_RESULTS = 48;
 const MAX_RECENT = 8;
+/** A playlist link lists at most this many songs (yt-dlp's --playlist-end in the main process). */
+const PLAYLIST_MAX = 200;
 
 const search = {
   results: [] as YoutubeSearchResult[],
@@ -133,7 +135,9 @@ function renderSummary(): void {
   if (search.isPlaylist && search.results.length > 1) {
     const fresh = search.results.filter(r => addState(r.url) === 'none').length;
     setHidden(bar, false);
-    setText(el('search-summary-text'), `${plural(search.results.length, 'song')} in this playlist`);
+    setText(el('search-summary-text'), search.results.length >= PLAYLIST_MAX
+      ? `The first ${plural(search.results.length, 'song')} in this playlist`
+      : `${plural(search.results.length, 'song')} in this playlist`);
     setHidden(addAll, false);
     setDisabled(addAll, fresh === 0);
     setLabel(addAll, fresh === 0 ? 'All added' : `Add ${fresh === search.results.length ? 'all' : fresh} to USB`, fresh === 0 ? 'check' : 'download');

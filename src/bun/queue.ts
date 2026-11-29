@@ -1,9 +1,11 @@
 /**
  * Download queue — a two-stage pipeline, persisted to disk.
  *
- *   Stage 1 (download worker): yt-dlp + ffmpeg → local staging folder.
- *     Runs whether or not a USB is plugged in. One song at a time, so a slow
- *     PC gives its full CPU and bandwidth to the current song.
+ *   Stage 1 (download worker): yt-dlp downloads, convert.ts encodes the MP3
+ *     → local staging folder. Runs whether or not a USB is plugged in. One
+ *     download at a time; on a PC with the cores and memory for it (OVERLAP)
+ *     the next song downloads while the previous one converts, otherwise each
+ *     song is converted before the next download starts.
  *   Stage 2 (copy worker): staged MP3 → USB, through the UsbController lock.
  *     Overlaps with stage 1 of the next song (network/CPU vs. USB I/O).
  *

@@ -29,7 +29,7 @@ function renderSetupBanner(): void {
     setStyle(el('setup-bar'), '--p', String(overall / 100));
   } else if (broken && !t.ready) {
     setClass(banner, 'notice banner warn');
-    setText(el('setup-text'), `Couldn’t finish setting up. ${broken.error ?? 'Something went wrong.'}${broken.incident ? ` (code ${broken.incident})` : ''}`);
+    setText(el('setup-text'), `${broken.error ?? 'Couldn’t finish setting up the downloader.'}${broken.incident ? ` (code ${broken.incident})` : ''}`);
   }
   setHidden(banner, !installing && !(broken && !t.ready));
   setHtml(el('setup-icon'), installing ? '<span class="spinner"></span>' : icon.alert);
@@ -42,7 +42,11 @@ export function showUpdateAvailable(version: string): void {
   setHidden(el('update-banner'), false);
 }
 
+/** What the app is waiting for before it closes (the "Close now?" question depends on it). */
+let closeReason: 'copy' | 'repair' | 'format' = 'copy';
+
 export function showClosePending(reason: 'copy' | 'repair' | 'format'): void {
+  closeReason = reason;
   setText(el('close-text'), reason === 'copy'
     ? 'Finishing the song being copied to your USB. The app closes by itself in a moment.'
     : `Your USB is still being ${reason === 'repair' ? 'repaired' : 'formatted'}. The app closes when it’s done.`);
@@ -76,12 +80,13 @@ export function initBanners(): void {
   retry.addEventListener('click', () => void retrySetup(retry, 'Trying again…'));
 
   el('close-now-btn').addEventListener('click', async () => {
-    const copying = state.usb.activity === 'copy';
     const ok = await confirmDialog({
       title: 'Close now?',
-      body: copying
+      body: closeReason === 'copy'
         ? 'The song being copied is left unfinished on your USB. It’s cleaned up and copied again next time.'
-        : 'The repair stops partway. You can run it again later.',
+        : closeReason === 'repair'
+          ? 'The app closes before the repair has finished. You can run it again later.'
+          : 'The app closes before formatting has finished. Your USB may not work until it’s formatted again.',
       ok: 'Close now',
       cancel: 'Keep waiting',
     });

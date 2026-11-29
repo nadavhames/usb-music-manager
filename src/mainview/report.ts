@@ -45,22 +45,9 @@ async function trySend(code?: string): Promise<() => void> {
   }
 }
 
-async function sendReport(code?: string): Promise<void> { (await trySend(code))(); }
-
 /** A report is being sent from the dialog (it can take up to 20 s on a slow connection). */
 let sending = false;
 
-export async function askEmailReport(): Promise<void> {
-  const oneClick = !!state.settings?.support?.oneClick;
-  const ok = await confirmDialog({
-    title: 'Send a problem report to the developer?',
-    body: 'It contains the problem codes, recent errors, the app’s log and the songs involved — not your Windows user name or any passwords.'
-      + (oneClick ? ' It is sent by email over the internet.' : ' Your email program opens with a message ready to send.'),
-    ok: oneClick ? 'Send report' : 'Open email',
-    tone: 'primary',
-  });
-  if (ok) await sendReport();
-}
 
 export async function saveReport(): Promise<void> {
   const r = await run(() => api.saveReport());

@@ -149,7 +149,7 @@ function renderSpace(): void {
   setStyle(bar, '--p', ((d.totalBytes - d.freeBytes) / d.totalBytes).toFixed(3));
   bar.classList.toggle('full', !!state.usb.isFull);
   setText(el('space-free'), `${formatBytes(d.freeBytes)} free of ${formatBytes(d.totalBytes)}`);
-  setText(el('space-fits'), state.usb.isFull ? 'Full' : `Room for about ${state.usb.estimatedSongsFit ?? 0} more songs`);
+  setText(el('space-fits'), state.usb.isFull ? 'Full' : `Room for about ${plural(state.usb.estimatedSongsFit ?? 0, 'more song')}`);
 }
 
 /** History songs that aren't on the USB and aren't already in Downloads. */
@@ -166,7 +166,12 @@ function renderRestore(): void {
   setHidden(btn, !state.backup.length || selecting || (ready && !settling && !missing));
   setDisabled(btn, !ready || settling || !missing);
   setAttr(btn, 'aria-busy', ready && settling ? 'true' : null);
-  if (!ready) setLabel(btn, 'Plug in your USB to add them', 'plug');
+  if (!ready) {
+    // Plugged in but not usable yet: say why instead of asking to plug it in.
+    if (!isAttached(state.usb)) setLabel(btn, 'Plug in your USB to add them', 'plug');
+    else if (state.usb.phase === 'unreadable') setLabel(btn, state.usb.drive?.foreign ? 'Format your USB to add them' : 'Repair your USB to add them', 'alert');
+    else setLabel(btn, 'Wait for your USB to add them', 'plug');
+  }
   else if (settling) setHtml(btn, `<span class="spinner"></span>${esc('Checking what’s on your USB…')}`);
   else if (missing) setLabel(btn, `Add ${plural(missing, 'missing song')} to USB`, 'download');
 }
@@ -332,7 +337,8 @@ async function forget(e: Entry): Promise<void> {
   const b = e.hist!;
   const ok = await confirmDialog({
     title: 'Remove from History?',
-    body: `“${e.title}” is no longer remembered by the app.${e.song ? ' It stays on your USB.' : ' Songs on your USB aren’t touched.'}`,
+    body: e.song ? `“${e.title}” is no longer remembered by the app. It stays on your USB.`
+      : `“${e.title}” is removed from “My songs”. You can find it again in “Find music”.`,
     ok: 'Remove',
   });
   if (!ok) return;
@@ -345,7 +351,7 @@ async function restoreMissing(): Promise<void> {
   if (!ids.length) return;
   const r = await run(() => api.restore(ids), { button: el<HTMLButtonElement>('restore-all-btn') });
   if (!r) return;
-  toast(r.added ? `Adding ${plural(r.added, 'song')} to your USB. See Downloads.` : r.skipped ? 'Already in Downloads' : 'Nothing to add');
+  toast(r.added ? `Adding ${plural(r.added, 'song')} to your USB. See “Downloads”.` : r.skipped ? 'Already in “Downloads”' : 'Nothing to add');
   if (r.added) showView('queue');
 }
 

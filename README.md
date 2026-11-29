@@ -15,7 +15,8 @@ or tools.
   back.
 - **USB health check and repair**: damaged USBs (including ones written by
   v0.0.x of this app) are detected when plugged in and can be repaired in one
-  click; damaged songs are downloaded again automatically.
+  click; Repair also downloads damaged songs from your History again. A USB
+  set up on a Mac or Linux computer is recognised as not damaged.
 - **Made for running MP3 players**: every song gets even volume, the talking
   and intros of music videos cut out (SponsorBlock), no dead silence at the
   start or end, and tags and cover art that cheap players read reliably.

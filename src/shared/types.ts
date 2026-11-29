@@ -90,6 +90,12 @@ export interface DriveInfo {
   /** Write-protected (lock switch) or a read-only file system. */
   readOnly?: boolean;
   problem?: string;
+  /**
+   * Unreadable because its format is one Windows doesn't know (Mac, Linux,
+   * BitLocker): not damaged, so the window offers no Repair, only formatting
+   * it for music if the user wants that.
+   */
+  foreign?: boolean;
 }
 
 export interface DamagedSong {
@@ -218,7 +224,7 @@ export interface AppSettings {
   appVersion: string;
   /** Data file that had to be recovered at startup, if any. */
   recoveredFiles: string[];
-  /** Build-time support contact: shows "Email the developer" when set. */
+  /** Build-time support contact: "Report a problem…" then offers email first ("Send report" with `oneClick`, else "Open email"). */
   support: { email: boolean; oneClick: boolean };
 }
 
@@ -290,7 +296,7 @@ export type AppRPC = {
       /** Copies the report and opens a pre-filled GitHub issue in the browser (public!). */
       reportOnGithub:       { params: { code?: string }; response: Ok };
       /**
-       * What "Email the developer" needs. With `formKey` the UI posts the report
+       * What emailing the report ("Send report" / "Open email") needs. With `formKey` the UI posts the report
        * itself (Web3Forms only allows browser-side sending on its free plan);
        * otherwise — or if that fails — call `openReportEmail`.
        */

@@ -120,13 +120,15 @@ a FIFO lock:
   stops a crashing child from popping a "stopped working" dialog.
 - **Closing waits for anything touching the stick.** Closing the window while
   a song is being written to the stick, or during a repair or format, waits
-  for that step to finish. A banner explains why and offers "Close now".
+  for that step to finish. A banner explains why and offers "Close now…"
+  (it asks first).
   Downloads simply stop and resume on the next launch. App updates also wait
   for an in-flight copy.
-- **Offline.** Songs wait as "pending — no internet" rather than failing. The
+- **Offline.** Songs wait as "Waiting for internet…" rather than failing. The
   download worker backs off (30 s → 5 min) and resumes at once when Windows
-  reports the connection is back. Setting up the tools retries the same way
-  and has a "Try again" button.
+  reports the connection is back. Setting up the tools also retries by itself
+  (1 min, doubling up to 1 h, and at once when the connection is back) and
+  has a "Try again" button.
 - **First run.** The very first time on a PC, a full-window setup screen
   (`setup.ts`) shows one progress bar while the tools install, and the rest of
   the window is `inert` until they're ready; then it fades out onto
@@ -140,8 +142,10 @@ a FIFO lock:
 `errors.ts` defines `AppError(code, message, detail)`:
 - **`message`** is short, plain-language and shown to the user.
 - **`code`** (`usb-full`, `usb-absent`, `network`, `video`, `tools-not-ready`,
-  …) is what callers branch on. For example, the queue retries `network`
-  twice, waits on `usb-absent`, and parks an item with a note on `usb-full`.
+  …) is what callers branch on. For example, the queue puts a song back to
+  waiting on `network` and pauses downloads (see Offline), waits on
+  `usb-absent`, and parks an item with a note on `usb-full` or
+  `usb-readonly`.
 - **`detail`** holds raw tool output for logs and the "details" disclosure.
 
 Any other thrown value is a bug: it is logged in full and shown as a generic
@@ -181,7 +185,7 @@ Now (`usbWriter.ts`):
 | "File system metadata is always cached. To store any metadata changes to disk, the file must either be flushed or be opened with FILE_FLAG_WRITE_THROUGH" ([file caching][caching]). The lazy writer flushes roughly once a second. | After the rename we reopen the song and flush again, so its directory entry and FAT chain reach the stick too. Without this, a quick unplug right after "done" could lose the rename. |
 | FlushFileBuffers needs a writable handle and is "inefficient when used after every write" ([FlushFileBuffers][ffb]). | One flush per song, after a sequential copy in 1 MiB chunks; never per chunk. |
 | MoveFileEx documents no atomicity guarantee ([MoveFileEx][move]). | We don't depend on one. The `.umm-partial` file is complete and verified before the rename, so a cut mid-rename leaves either the partial (cleaned up next time) or the finished song, never a half-written `.mp3`. |
-| chkdsk needs admin. `/f` fixes errors and needs a lock; `/x` dismounts first and invalidates open handles. On FAT it asks "Convert lost chains to files?", and Y saves them as `File<nnnn>.chk` in the root. "Repairs on FAT file systems usually change a disk's file allocation table and sometimes cause a loss of data." `/r` reads every sector and adds wear. Exit codes 0–2 mean OK, 3 means failure ([chkdsk][chkdsk]). | We elevate once (UAC), use `/f /x`, and pipe "Y" so lost data is kept. Fragments are recovered from both the root (`FILEnnnn.CHK`) and `FOUND.nnn\`. We never use `/r`. The USB lock is held so nothing of ours has a file open, and the repair dialog says chkdsk changes the file system. |
+| chkdsk needs admin. `/f` fixes errors and needs a lock; `/x` dismounts first and invalidates open handles. On FAT it asks "Convert lost chains to files?", and Y saves them as `File<nnnn>.chk` in the root. "Repairs on FAT file systems usually change a disk's file allocation table and sometimes cause a loss of data." `/r` reads every sector and adds wear. Exit codes 0–2 mean OK, 3 means failure ([chkdsk][chkdsk]). | We elevate once (UAC), use `/f /x`, and pipe "Y" so lost data is kept. Fragments are recovered from both the root (`FILEnnnn.CHK`) and `FOUND.nnn\`. We never use `/r`. The USB lock is held so nothing of ours has a file open, and the repair dialog warns that fixing the file system can lose parts of files that are already damaged. |
 | `CM_Request_Device_Eject` is the documented eject API: it reports *who* vetoes and doesn't need admin interactively ([CM_Request_Device_Eject][eject]). | **Not used yet.** It needs SetupAPI device enumeration through FFI, and a struct-layout mistake there crashes the whole app (FFI can't catch it). That can't be tested from Linux. We use the Shell "Eject" verb, which is exactly what Explorer's Eject does, and confirm by watching the volume disappear. Switching is worthwhile once there's a Windows test machine. |
 | FAT16 (sticks ≤ 2 GB) root folders hold 512 entries, and each long file name uses several. FAT32 files max out at 4 GB. | On FAT16, songs go into `Music\`. `EFBIG` is reported as "too big for FAT32", not as "USB full". |
 
@@ -214,7 +218,11 @@ scanned. It detects:
 Leftovers count as junk only on a stick this app has written to, and only
 when their name matches a song in History. Audio files (`.m4a`, `.opus`, …)
 are never junk, and a picture is junk only if it sits next to that song's MP3. The check also corrects History file
-names, because v0.0.x stored the unsanitised title.
+names, because v0.0.x stored the unsanitised title, and it reads each song's
+ID3 title, artist and album (`id3.ts`), cached with the file's verdict in
+`health-cache.json`. A few new files (up to 25, e.g. songs just copied) are
+checked and their tags read during the scan, so they don't wait for the
+background check.
 
 `repair.ts` (one click; one Windows permission prompt if needed):
 1. Runs `chkdsk X: /f /x` elevated, answering "yes" to keep lost data as `.CHK` files.
@@ -225,12 +233,12 @@ names, because v0.0.x stored the unsanitised title.
    replaces the damaged file under the same name and folder. A song whose video
    has gone from YouTube is never lost. Damaged songs that aren't in History
    are left untouched and listed.
-
-Repair re-scans and re-checks the stick while holding the lock, so it never
-acts on an old report.
 5. Last resort, only if Windows can't repair the file system and only after
    explicit confirmation: format (FAT32 up to 32 GB, exFAT above that), then
    queue everything in History.
+
+Repair re-scans and re-checks the stick while holding the lock, so it never
+acts on an old report.
 
 ## Playback
 
@@ -256,13 +264,43 @@ per request. Electrobun doesn't expose the first two anyway.
   adds the HTTP headers yt-dlp negotiated. Stream URLs from the YouTube clients
   yt-dlp uses often refuse requests without them. `Range` is passed through,
   nothing is stored, and it costs about 16 KB/s of copying.
-- **Reused for the download.** The metadata is kept for an hour. If the user
-  adds the previewed song, the download uses `--load-info-json` and skips a
+- **Reused for the download.** The metadata is reused for 30 minutes. If the
+  user adds the previewed song within that time, the download uses
+  `--load-info-json` and skips a
   second YouTube extraction: several seconds of CPU per song on a slow PC.
   yt-dlp doesn't document feeding `-j` output into `--load-info-json` (common
   practice, but undocumented), so any failure falls back to a normal extraction.
 
 [wv2local]: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/working-with-local-content
+
+## Downloads (`queue.ts`)
+
+The queue is saved in `queue.json` and runs two workers:
+- **Download, then convert, on the local disk** (no USB needed). One
+  download at a time, so YouTube sees one at a time. On a PC with at least
+  2 cores and 3 GB of RAM (`OVERLAP`) the next song downloads while the
+  previous one converts, with at most one downloaded song waiting for the
+  converter; while free memory is under about 700 MB, the next download
+  waits until the converter is idle. On smaller PCs each song is converted
+  before the next download starts. A batch never starts on a yt-dlp whose
+  last update check is over an hour old.
+- **Copy to the USB** runs on its own, through the USB lock, while the next
+  songs download. Without a writable USB, finished songs wait in `staging\`
+  (`waiting-usb`); a full or locked USB parks them with a note until the
+  stick changes.
+- **After a copy** the song is written to History before the staged copy is
+  deleted (crash safety), and `UsbController.afterCopy` adds just that file
+  to the song list (with its tags) instead of rescanning the stick, drops the
+  damaged file it replaced, and re-runs the health check if the stick had
+  problems. The finished song leaves Downloads after a few seconds.
+- **Self-heal.** A download that fails with a "YouTube changed" error updates
+  yt-dlp at once and retries the song once (never for problems with the
+  video itself, or for the network). A tool that went missing or no longer
+  starts ("tools not ready") makes the app reinstall yt-dlp and ffmpeg and
+  try again; after three such failures the song fails with a problem code
+  instead of waiting silently.
+- **Restarts.** Songs that were mid-download start again; songs already
+  converted wait for the USB without downloading again.
 
 ## Songs made for running MP3 players
 
@@ -299,13 +337,14 @@ Robustness:
 
 "Even out volume" and "Skip intros and talking" (SponsorBlock plus silence
 trim) are switches in Settings, both on by default. They apply to songs
-converted from then on. The compatibility steps are always on.
+whose download starts from then on (a song is converted with the options in
+effect when its download started). The compatibility steps are always on.
 
-Verified with a real encode (`tests/convert.test.ts`, which runs when
+Checked with a real encode (`tests/convert.test.ts`, which runs when
 ffmpeg is installed): the output has an ID3v2.3 header, is 44.1 kHz with
-500 px art, measures −14.0 LUFS (−22 LUFS without levelling), and has 2 s of
-leading silence removed, a 1 s mid-song gap kept, and a 4 s tail cut to
-about 1.5 s.
+500 px art, and its length shows the 2 s of leading silence and most of the
+4 s tail removed while the music and a 1 s mid-song gap are kept. Loudness
+isn't measured by the test.
 
 ## Managed tools (`tools.ts`)
 
@@ -383,9 +422,9 @@ icons, wording).
   lists History, so songs can still be added for later. A saved last view of
   the old History screen ('backup') opens My songs.
 - **Songs read like a music player.** Rows (and the player bar) show the ID3
-  title and artist when the file has tags, which the main process's health
-  check reads and caches; the file name is shown only when it adds
-  something.
+  title and artist when the file has tags, which the main process reads
+  (health check, or right away for songs just copied) and caches; the file
+  name is shown only when it adds something.
 - **No meaningless choices.** A song that's already on the stick shows
   "On your USB" instead of offering to add a duplicate.
 - **Plain language first.** Technical detail (tool versions, raw yt-dlp output)
@@ -395,11 +434,12 @@ icons, wording).
   they're for exists.
 - **Every problem says what to do next.** A full stick offers "Free up space…",
   which opens "delete several" with the biggest songs first. A locked stick
-  says to slide its lock switch. Offline says it carries on by itself. Error
-  codes and tool names stay in the log file.
+  says to slide its lock switch. Offline says it carries on by itself. Raw
+  errors and tool names stay behind "Details" and in the log file; only the
+  short problem code is on screen.
 - **Buttons toggle the way you'd expect.** A search result's thumbnail
-  previews it (play on hover and focus) and shows stop while it plays, and the
-  playing song's play button becomes pause.
+  previews it (a play button is always on it) and shows stop while it plays,
+  and the playing song's play button becomes pause.
 - **A clear "done" moment.** When everything queued has been copied, Safely
   remove turns primary with "All songs copied" above it, until the user
   ejects, adds songs or the USB goes away. It's derived in the window from the
@@ -450,7 +490,8 @@ The goal: the screen changes only where something visible changed. Every
 update ends in a render function, batched to one per animation frame. None of
 them touches the page unless the result differs from what is already there.
 
-- **Unchanged updates aren't sent.** The stick is polled every 2 s. A status
+- **Unchanged updates aren't sent.** The stick is polled every 2 s (8 s if
+  the fast kernel32 detection isn't available). A status
   identical to the last one sent is never sent to the window, so the window
   does no work for it.
 - **Single values are written only if different.** Text, visibility, class,
@@ -534,7 +575,7 @@ Looked at and deliberately **not** changed:
 | History couldn't restore a lost stick in one go | "Add N missing songs to USB" |
 | No eject; no "don't unplug" warning | "Safely remove" button and a "Copying · don't unplug" indicator |
 | Only one drive considered; letter changes broke things | Drive picker when several sticks are attached; volume-serial identity |
-| No filter for large libraries or history | Filter boxes |
+| No filter for large libraries or history | A filter box on My songs (which includes History) |
 | Pasting a link or playlist did nothing useful | Links list their videos; "Add all" for playlists |
 | Queue lost on restart | Persistent queue; finished downloads wait for the stick without re-downloading |
 | Damaged or unreadable sticks were invisible | Health check with one-click Repair |
@@ -563,9 +604,10 @@ Fixes from that pass include:
 - **Damaged-song replacement:** it's tied to the stick it was found on, and it
   falls back to a normal copy if the damaged file's folder is gone.
 - **History after a copy:** History is pushed to the UI immediately, so
-  search and My songs show "On USB" right away and nothing gets re-downloaded.
-- **Old file names:** "Put missing songs back" stays disabled until the stick
-  has been fully read and the old version's names matched.
+  search and My songs show "On your USB" right away and nothing gets
+  re-downloaded.
+- **Old file names:** "Add N missing songs to USB" stays disabled until the
+  stick has been fully read and the old version's names matched.
 - **Stalls and offline:** a stalled download reads as a network wait, not a
   cryptic error. Age-restricted and bot-check errors no longer switch yt-dlp
   to nightly.
@@ -587,8 +629,9 @@ Fixes from that pass include:
 - **Search:** a "More results" button.
 - **Notifications:** a Windows notification when a batch finishes copying,
   shown only if the app isn't in front.
-- **Settings:** History export/import (survives a dead PC), "Check for
-  updates", and "Open logs". The log file is at
+- **Settings:** History export/import (survives a dead PC, if the exported
+  file is kept somewhere else) and "Check for updates". "Open logs folder" is
+  under "Other ways" in the "Report a problem…" dialog. The log file is at
   `%LOCALAPPDATA%\usb-music-manager\logs\app.log`.
 
 ### Possible next steps

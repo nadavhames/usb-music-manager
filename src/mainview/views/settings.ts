@@ -89,7 +89,7 @@ export function initSettings(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-theme-btn]').forEach(btn => btn.addEventListener('click', () => {
     state.theme = btn.dataset['themeBtn'] as Theme;
     applyTheme();
-    api.setTheme(state.theme).catch(() => { /* cosmetic: the next launch uses the system theme */ });
+    api.setTheme(state.theme).catch(() => { /* cosmetic: the next launch uses the theme saved before */ });
   }));
 
   document.querySelectorAll<HTMLButtonElement>('[data-sound]').forEach(btn => btn.addEventListener('click', async () => {

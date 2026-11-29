@@ -86,8 +86,9 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
         id: `letter-${letter}`, path: root, label: model || 'USB', fsType: 'RAW',
         totalBytes: 0, freeBytes: 0, readable: false,
         problem: volErr === ERROR_UNRECOGNIZED_VOLUME
-          ? 'Windows doesn’t recognise this USB’s format. If it came from a Mac or Linux computer, or is encrypted with BitLocker, it isn’t damaged. Don’t repair or format it here.'
+          ? 'It isn’t damaged: it was probably set up on a Mac or Linux computer, or it’s encrypted with BitLocker.'
           : 'Windows can’t read this USB. Its file system looks damaged.',
+        foreign: volErr === ERROR_UNRECOGNIZED_VOLUME || undefined,
         fixedDisk: type === DRIVE_FIXED,
       });
       continue;
