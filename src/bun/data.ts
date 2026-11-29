@@ -6,7 +6,7 @@
  */
 
 import { join } from 'path';
-import type { BackupSong, Theme } from '../shared/types';
+import type { BackupSong, SoundOptions, Theme } from '../shared/types';
 import { DATA_DIR } from './paths';
 import { JsonStore, isObj, parseJson, str, writeJsonAtomic } from './store';
 import { videoKey } from './links';
@@ -21,6 +21,15 @@ export interface PersistedSettings {
   selectedDriveId?: string;
   /** Volumes this app has written songs to (helps the health check). */
   knownDriveIds?: string[];
+  /** Conversion options; missing = the defaults (all on). */
+  sound?: Partial<SoundOptions>;
+}
+
+const SOUND_DEFAULTS: SoundOptions = { evenVolume: true, skipNonMusic: true };
+
+/** The conversion options in effect (defaults filled in). */
+export function soundOptions(): SoundOptions {
+  return { ...SOUND_DEFAULTS, ...settings.get().sound };
 }
 
 const THEMES: Theme[] = ['dark', 'light', 'system'];
@@ -33,6 +42,11 @@ function normalizeSettings(raw: unknown): PersistedSettings | null {
     selectedDriveId: str(raw['selectedDriveId']),
     knownDriveIds: Array.isArray(raw['knownDriveIds'])
       ? (raw['knownDriveIds'] as unknown[]).filter((x): x is string => typeof x === 'string').slice(-50)
+      : undefined,
+    sound: isObj(raw['sound'])
+      ? Object.fromEntries((Object.keys(SOUND_DEFAULTS) as (keyof SoundOptions)[])
+        .filter(k => typeof (raw['sound'] as Record<string, unknown>)[k] === 'boolean')
+        .map(k => [k, (raw['sound'] as Record<string, unknown>)[k]]))
       : undefined,
   };
 }

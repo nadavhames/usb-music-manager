@@ -2,22 +2,24 @@
  * yt-dlp wrapper: search, preview URL, and download+convert to LOCAL staging.
  *
  * Nothing here touches the USB stick. yt-dlp's fragments, .part files, the
- * intermediate .webm, the thumbnail and the ffmpeg re-mux for cover art all
- * live on the local disk; only the finished MP3 is later copied to the stick
- * in one sequential write (see usbWriter.ts).
+ * downloaded audio, the thumbnail and the MP3 encode (convert.ts) all live on
+ * the local disk; only the finished MP3 is later copied to the stick in one
+ * sequential write (see usbWriter.ts).
  *
  * Errors: every failure is an AppError whose message is user-facing and whose
  * `detail` holds yt-dlp's stderr (shown under "details", used for self-heal).
  */
 
 import { join } from 'path';
-import { readdirSync, rmSync } from 'fs';
+import { existsSync, readdirSync, renameSync, rmSync } from 'fs';
 import type { YoutubeSearchResult } from '../shared/types';
 import { CACHE_DIR, STAGING_DIR, WORK_DIR, ensureDir } from './paths';
 import { acquireTools, type ToolPaths } from './tools';
 import { runProcess, lastMeaningfulLine } from './proc';
 import { AppError, cancelledError, isCode, type ErrorCode, type ErrorReason } from './errors';
 import { assertSafeUrl, interpretLink, isUrl, youtubeId } from './links';
+import { encodeMp3, parseMeta, META_FIELDS } from './convert';
+import { soundOptions } from './data';
 
 /** Flags shared by every invocation. */
 function baseArgs(t: ToolPaths): string[] {
@@ -326,15 +328,47 @@ export async function downloadToStaging(opts: DownloadOptions): Promise<string> 
   return runDownload(opts, ['--', url]);
 }
 
-async function runDownload(opts: DownloadOptions, source: string[]): Promise<string> {
+/**
+ * SponsorBlock trouble that must not cost the user the song: its API was
+ * unreachable (yt-dlp then still produces the uncut file but exits 1), or
+ * the cut itself failed. Either way: keep / retry the song uncut.
+ */
+const SPONSORBLOCK_TROUBLE = /SponsorBlock|ModifyChapters|Cannot cut video since/i;
+
+/**
+ * What to do with a finished yt-dlp run (exported for tests).
+ *  ok            — use the file
+ *  uncut         — SponsorBlock was unreachable but the song is there: use it uncut
+ *  retry-uncut   — the SponsorBlock cut failed and left no file: download again without it
+ *  fail          — a real error: classify it
+ */
+export function downloadOutcome(code: number, stderr: string, hasFile: boolean, usedSponsorBlock: boolean): 'ok' | 'uncut' | 'retry-uncut' | 'fail' {
+  if (code === 0) return 'ok';
+  const errors = stderr.split(/\r?\n/).filter(l => /^ERROR[:\s]/i.test(l.trim()));
+  const onlySponsorBlock = usedSponsorBlock && errors.length > 0 && errors.every(l => SPONSORBLOCK_TROUBLE.test(l));
+  if (!onlySponsorBlock) return 'fail';
+  return hasFile ? 'uncut' : 'retry-uncut';
+}
+
+/**
+ * yt-dlp downloads YouTube's audio as-is (and, if enabled, cuts the
+ * non-music parts using SponsorBlock — stream copy, no re-encode); then
+ * convert.ts does the single MP3 encode. Work happens in WORK_DIR; only the
+ * finished MP3 is moved (rename) into STAGING_DIR, so staging never holds a
+ * half-written song.
+ */
+async function runDownload(opts: DownloadOptions, source: string[], useSponsorBlock = soundOptions().skipNonMusic): Promise<string> {
   const { id, signal, onProgress } = opts;
+  const sound = soundOptions();
   return await withTools(async t => {
     if (!t.ffmpegDir || !t.node) throw notReady();
     cleanupItemFiles(id);
     const out = ensureDir(stagingDirFor(id));
     const work = ensureDir(workDirFor(id));
+    const dl = ensureDir(join(work, 'dl'));
     let stage: 'downloading' | 'converting' = 'downloading';
     let finalPath = '';
+    let metaJson = '';
 
     function onLine(line: string): void {
       if (line.startsWith('UMMPROG')) {
@@ -346,6 +380,8 @@ async function runDownload(opts: DownloadOptions, source: string[]): Promise<str
         if (pct >= 100 && stage === 'downloading') { stage = 'converting'; onProgress('converting', 0); }
       } else if (line.startsWith('UMMFILE ')) {
         finalPath = line.slice(8).trim();
+      } else if (line.startsWith('UMMMETA ')) {
+        metaJson = line.slice(8).trim();
       }
     }
 
@@ -354,16 +390,16 @@ async function runDownload(opts: DownloadOptions, source: string[]): Promise<str
         t.ytdlp, ...baseArgs(t),
         '--no-playlist', '--playlist-items', '1', // one song, even if handed a playlist URL
         '-f', 'bestaudio/best',
-        '-x', '--audio-format', 'mp3', '--audio-quality', '0',
-        '--embed-thumbnail', '--convert-thumbnails', 'jpg',
-        '--embed-metadata',
+        '--write-thumbnail', '--convert-thumbnails', 'jpg',
+        ...(useSponsorBlock ? ['--sponsorblock-remove', 'music_offtopic'] : []),
         '--no-mtime',
         '--retries', '10', '--fragment-retries', '10',
-        '-P', `home:${out}`, '-P', `temp:${work}`,
+        '-P', `home:${dl}`, '-P', `temp:${join(work, 'tmp')}`,
         '-o', 'audio.%(ext)s',
         '--newline', '--progress',
         '--progress-template', 'download:UMMPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
         '--print', 'after_move:UMMFILE %(filepath)s',
+        '--print', `after_move:UMMMETA %(.{${META_FIELDS}})j`,
         ...source,
       ], {
         signal,
@@ -374,13 +410,31 @@ async function runDownload(opts: DownloadOptions, source: string[]): Promise<str
         onStdoutLine: onLine,
       });
 
-      try { rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* swept later */ }
       if (signal.aborted) throw cancelledError();
       // Our idle timeout fired: nothing arrived for a long time (connection dropped, PC slept).
       if (res.killed) throw new AppError('network', 'The download stalled — waiting for the internet connection.', res.stderrTail, 'stalled');
-      if (res.code !== 0) throw classifyFailure(res.stderrTail);
-      const mp3 = (finalPath.toLowerCase().endsWith('.mp3') ? finalPath : null) ?? findStagedFile(id);
-      if (!mp3) throw new AppError('internal', 'Conversion to MP3 failed.', res.stderrTail);
+      const downloaded = finalPath && existsSync(finalPath) ? finalPath : null;
+      switch (downloadOutcome(res.code, res.stderrTail, !!downloaded, useSponsorBlock)) {
+        case 'ok': break;
+        case 'uncut':
+          console.warn('[ytdlp] SponsorBlock unavailable — keeping the song uncut:', lastMeaningfulLine(res.stderrTail));
+          break;
+        case 'retry-uncut':
+          console.warn('[ytdlp] SponsorBlock cut failed — downloading again without it:', lastMeaningfulLine(res.stderrTail));
+          return await runDownload(opts, source, false);
+        case 'fail':
+          throw classifyFailure(res.stderrTail);
+      }
+      if (!downloaded) throw new AppError('internal', 'The download finished but no audio file was produced.', res.stderrTail);
+
+      // The one MP3 encode (convert.ts), then move it into staging in one rename.
+      if (stage === 'downloading') { stage = 'converting'; onProgress('converting', 0); }
+      const thumb = readdirSync(dl).map(n => join(dl, n)).find(p => /\.(jpe?g|png|webp)$/i.test(p) && p !== downloaded) ?? null;
+      const encoded = join(work, 'audio.mp3');
+      await encodeMp3({ ffmpegDir: t.ffmpegDir, src: downloaded, thumb, out: encoded, meta: parseMeta(metaJson), sound, signal });
+      const mp3 = join(out, 'audio.mp3');
+      renameSync(encoded, mp3);
+      try { rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* swept later */ }
       return mp3;
     } catch (e) {
       cleanupItemFiles(id); // nothing half-done stays in staging

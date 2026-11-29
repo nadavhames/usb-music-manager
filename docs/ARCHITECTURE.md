@@ -228,7 +228,7 @@ acts on an old report.
 ## Playback
 
 **Songs on the stick** play straight from the USB. The `<audio>` element
-streams from a tiny 127.0.0.1 server inside the main process (`index.ts`):
+streams from a tiny 127.0.0.1 server inside the main process (`fileServer.ts`):
 - **Locked down.** It uses a random token, serves only audio files inside the
   current stick, and supports `Range` (seeking).
 - **No disk cache.** `Cache-Control: no-store` stops WebView2 copying songs
@@ -256,6 +256,49 @@ per request. Electrobun doesn't expose the first two anyway.
   practice, but undocumented), so any failure falls back to a normal extraction.
 
 [wv2local]: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/working-with-local-content
+
+## Songs made for running MP3 players
+
+The app's main use is small USB MP3 players for running. Those players are
+often screenless, their buttons are hard to use mid-run, they're fussy about
+files, and they have little storage. Every song is therefore prepared for
+them:
+
+| Step | Where | What and why |
+| --- | --- | --- |
+| Cut non-music parts | yt-dlp `--sponsorblock-remove music_offtopic` | Music videos often start with talking or a skit. SponsorBlock's crowd-sourced "Non-Music Section" segments are cut out (stream copy, no re-encode). The API is queried by a 4-character hash prefix of the video id, so the id itself isn't sent. |
+| Trim silence | ffmpeg `silenceremove` | Removes leading silence. Silence longer than 1.5 s is shortened to about 1.5 s, which trims the tail. `stop_periods=-1` makes output resume when sound returns, so music is never cut. |
+| Even volume | ffmpeg `loudnorm` (EBU R128), I = −14 LUFS, TP = −1.5 dBTP | Stops a quiet song being followed by a loud one when you can't reach the buttons. |
+| Player-friendly file | ffmpeg | 44.1 kHz (`loudnorm` would otherwise output 48/192 kHz), LAME `-V 0`, ID3v2.3 plus ID3v1 (ffmpeg's default is v2.4, which cheap players read less reliably), plain tags only (no chapters, no description), cover art at most 500 px wide as baseline JPEG. |
+
+Order matters. yt-dlp cuts with timestamps from the original video, and it
+refuses to cut a file whose length changed. So yt-dlp downloads and cuts the
+original audio first, and then `convert.ts` does the **single** lossy encode
+with all the steps above. That's one encode, as before, with every option
+under our control. Everything happens in `work\<id>\`, and only the
+finished MP3 is moved (one rename) into `staging\<id>\`, so staging never
+holds a half-written song.
+
+Robustness:
+- **SponsorBlock never costs a song.** If its API is unreachable, yt-dlp
+  still produces the uncut file but exits with code 1; the app keeps that
+  file. If the cut itself fails, the song is downloaded again without
+  SponsorBlock (`downloadOutcome`, unit-tested).
+- **A bad cover picture** means the song is encoded again without it.
+- **A truncated encode is rejected.** It's caught by comparing playing times
+  with ffprobe, instead of being copied to the stick.
+- **Missing DLLs.** If ffmpeg's DLLs went missing (antivirus), the error is
+  reported as "tools not ready", which reinstalls ffmpeg.
+
+"Even out volume" and "Skip intros and talking" (SponsorBlock plus silence
+trim) are switches in Settings, both on by default. They apply to songs
+converted from then on. The compatibility steps are always on.
+
+Verified with a real encode (`tests/convert.test.ts`, which runs when
+ffmpeg is installed): the output has an ID3v2.3 header, is 44.1 kHz with
+500 px art, measures −14.0 LUFS (−22 LUFS without levelling), and has 2 s of
+leading silence removed, a 1 s mid-song gap kept, and a 4 s tail cut to
+about 1.5 s.
 
 ## Managed tools (`tools.ts`)
 

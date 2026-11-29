@@ -14,7 +14,7 @@ import type { AppRPC } from '../shared/types';
 import type { JsonStore } from './store';
 import { errorCode, isCode, userMessage } from './errors';
 import { reportProblem, type Area, type IncidentContext } from './incidents';
-import { settings, backup, getBackupList, removeFromBackup, findBackup, exportHistoryTo, importHistoryFrom } from './data';
+import { settings, soundOptions, backup, getBackupList, removeFromBackup, findBackup, exportHistoryTo, importHistoryFrom } from './data';
 import { LOG_DIR, userFolder } from './paths';
 import { flushLog } from './log';
 import { sanitizeFilename } from './usbWriter';
@@ -156,6 +156,7 @@ export function createAppRpc(ctx: RpcContext) {
         // ── Settings / tools ──
         getSettings: async () => ({
           theme: settings.get().theme,
+          sound: soundOptions(),
           fileServerPort: ctx.fileServer.port,
           fileServerToken: ctx.fileServer.token,
           appVersion: await loadAppVersion(),
@@ -165,6 +166,12 @@ export function createAppRpc(ctx: RpcContext) {
           support: supportOptions,
         }),
         setTheme: ({ theme }) => { settings.update(s => { s.theme = theme; }); return {}; },
+        // Applies to songs converted from now on (already-converted ones stay as they are).
+        setSound: patch => {
+          const clean = Object.fromEntries(Object.entries(patch).filter(([k, v]) => (k === 'evenVolume' || k === 'skipNonMusic') && typeof v === 'boolean'));
+          settings.update(s => { s.sound = { ...s.sound, ...clean }; });
+          return soundOptions();
+        },
         getToolsStatus: () => getToolsStatus(),
         checkToolUpdates() {
           void runToolMaintenance({ force: true });
