@@ -78,8 +78,8 @@ error details.
 - Every view has the same 64px header: `h1` on the left, and on the right the
   one thing the view is about. That's the search box (Find music), and on
   My songs the space meter plus "Add N missing songs to USB" (shown only
-  while History songs are missing from the USB, or to say "Plug in your USB
-  to add them"). No subtitles.
+  while History songs are missing from the USB and not already in Downloads,
+  or to say "Plug in your USB to add them"). No subtitles.
 - **Free space is shown in one place:** the space card on My songs. The
   sidebar's USB panel shows only the USB's name and status ("Ready", "Full",
   "Locked (write-protected)", "Needs repair"). Notices that are about space
@@ -91,6 +91,42 @@ error details.
   counts, which follow the filter box) takes the count text's place. It's
   hidden when the list is empty.
 - Notices sit between the header and the toolbar, in the gutter.
+
+## First run: the setup screen
+
+The first time the app runs on a PC it has to download its tools (about
+100 MB). Instead of an app that looks usable but silently waits, a calm
+full-window screen (`#setup-screen`, `setup.ts`) covers everything until
+they're ready:
+
+```
+                      [app icon 48]
+                    USB Music Manager
+
+                      Getting ready
+   This happens once and takes a minute or two. Keep the internet connected.
+
+            ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  45%
+                 Downloading the MP3 converter…
+```
+
+- One overall progress bar (weighted by download size) with its percent,
+  and one short muted line of what's happening, in plain words (no tool
+  names). No spinner next to the bar.
+- **When something's wrong** the bar gives way to what's wrong and that the
+  app tries again by itself ("No internet connection" · "It carries on by
+  itself when you’re back online"), the problem code chip if there is one,
+  then a quiet "Report a problem…" link and the primary "Try again". Focus
+  moves to "Try again".
+- Behind it the app is `inert` (no clicks, no Tab). Dialogs (the report
+  dialog), toasts and the "closing" banner stay above it and usable, and
+  closing the window works as usual.
+- When the tools are ready it fades out (opacity only, 300 ms) and the app
+  opens on Find music with the cursor in the search box.
+- **Only on the first run.** Once the tools have been ready on this PC
+  (remembered, or a tool reports a version), a later install (an update, or a
+  tool antivirus removed) shows the small banner at the top instead, and the
+  app stays usable.
 
 ## Components
 
@@ -149,8 +185,8 @@ error details.
   colour around it. Don't show a spinner next to a progress bar for the
   same thing.
 - **Progress** (`.progress-track` > `.progress-bar`): scaled with
-  `transform`, set through `--p`. The same bar is used for downloads,
-  first-time setup and the space meter (`.full` turns it red).
+  `transform`, set through `--p`. The same bar is used for downloads, the
+  setup screen and banner, and the space meter (`.full` turns it red).
 
 ### Notices and banners
 
@@ -166,6 +202,8 @@ full width at the top (`.notice.banner`).
   (or "Later" for an update).
 - A notice shows only while its situation exists, and each problem is said
   once (no badge plus banner plus notice for the same thing).
+- The setup banner ("Getting the downloader ready… 45%") is for installs
+  after the first run. The first run has its own screen (see above).
 
 ### Empty and loading states
 
@@ -219,6 +257,15 @@ full width at the top (`.notice.banner`).
 - **Toast** (`toast`, `toastProblem`, `outcome`): one surface card,
   bottom right, three at most. Errors get the alert icon and the problem
   code in brackets.
+- **An action that takes a while inside a dialog** ("Send report") keeps the
+  dialog open with its button busy (`run(…, { button, label: 'Sending…' })`),
+  then closes it and shows the outcome toast. Clicks while it runs are
+  ignored.
+- **Keyboard focus survives row changes.** When a row is redrawn, focus goes
+  back to the same action, else the row's first control ("Retry" became
+  "Cancel", "Add to USB" became a pill), else the row itself. When a focused
+  row goes away (deleted), focus moves to the next row, else the previous
+  one. A busy button that's given back gets its focus back.
 
 ## Iconography
 

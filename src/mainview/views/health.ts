@@ -139,6 +139,28 @@ export function onUsbOperationResult(op: UsbOperation, res: RepairResult): void 
   if (op === 'format' && res.success && res.requeued) showView('queue');
 }
 
+/**
+ * "Check this USB for problems" was chosen: when that check ends with nothing
+ * wrong, say so (otherwise the notice just disappears and the user is left
+ * wondering). Problems speak for themselves in the notice.
+ */
+let manualCheck: { driveId: string; at: number; sawRunning: boolean } | null = null;
+export function watchManualCheck(): void {
+  const id = state.usb.drive?.id;
+  manualCheck = id ? { driveId: id, at: Date.now(), sawRunning: false } : null;
+}
+function finishManualCheck(): void {
+  const c = manualCheck;
+  const u = state.usb;
+  if (!c) return;
+  if (!isReady(u) || u.drive?.id !== c.driveId) { manualCheck = null; return; } // unplugged or another USB
+  if (u.healthRunning) { c.sawRunning = true; return; }
+  const h = u.health;
+  if (!h || (!c.sawRunning && h.checkedAt < c.at)) return; // not started yet
+  manualCheck = null;
+  if (h.state === 'ok') toast('No problems found on your USB');
+}
+
 /** Problems found while another screen is open: say so once per check. */
 let notifiedKey = '';
 function notifyProblems(): void {
@@ -152,6 +174,7 @@ function notifyProblems(): void {
 
 export function initHealth(): void {
   subscribe('usb', notifyProblems);
+  subscribe('usb', finishManualCheck);
   onAction(el('health-notice'), action => {
     if (action === 'repair') void askRepair();
     else if (action === 'format') void askFormat();

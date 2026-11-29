@@ -1,29 +1,31 @@
 import { api } from './api';
 import { el, schedule, setAttr, setClass, setHidden, setHtml, setStyle, setText } from './dom';
 import { icon } from './icons';
+import { retrySetup, setupPercent, setupScreenShown } from './setup';
 import { state, subscribe } from './store';
 import { confirmDialog, run, setBusy, toast } from './ui';
 
 // ============================================================
 // Banners across the top of the window. Each appears only while its
-// situation exists: first-time setup, an app update, closing during a
+// situation exists: setting a tool up again, an app update, closing during a
 // copy, data restored from a backup copy.
 // ============================================================
 
-/** One overall number for first-time setup, weighted by download size. */
-const SETUP_WEIGHT: Record<string, number> = { ytdlp: 0.15, ffmpeg: 0.6, node: 0.25 };
-
+/**
+ * The small banner: a tool is (re)installed after the first run, e.g. because
+ * antivirus removed it. The very first setup has its own screen (setup.ts).
+ */
 function renderSetupBanner(): void {
   const t = state.tools;
   if (!t) return;
   const banner = el('setup-banner');
+  if (setupScreenShown()) { setHidden(banner, true); return; }
   const installing = t.tools.some(x => x.status === 'installing');
   const broken = t.tools.find(x => x.status === 'error');
   if (installing) {
-    const overall = Math.round(t.tools.reduce((sum, x) => sum + (SETUP_WEIGHT[x.name] ?? 0)
-      * (x.status === 'ready' || x.status === 'updating' ? 100 : x.status === 'installing' ? (x.progress ?? 0) : 0), 0));
+    const overall = setupPercent(t);
     setClass(banner, 'notice banner info');
-    setText(el('setup-text'), `Getting ready for first use… ${overall}%. This only happens once.`);
+    setText(el('setup-text'), `Getting the downloader ready… ${overall}%. Songs you add wait until it’s done.`);
     setStyle(el('setup-bar'), '--p', String(overall / 100));
   } else if (broken && !t.ready) {
     setClass(banner, 'notice banner warn');
@@ -33,11 +35,6 @@ function renderSetupBanner(): void {
   setHtml(el('setup-icon'), installing ? '<span class="spinner"></span>' : icon.alert);
   setHidden(el('setup-progress'), !installing);
   setHidden(el('setup-retry-btn'), installing);
-}
-
-/** Retry first-time setup / check the downloader for updates. */
-export function retrySetup(button?: HTMLButtonElement, label?: string): Promise<unknown> {
-  return run(() => api.checkTools(), { button, label, holdMs: 3000 });
 }
 
 export function showUpdateAvailable(version: string): void {

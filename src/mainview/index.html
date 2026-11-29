@@ -40,6 +40,31 @@
     <div class="notice-actions"><button class="btn btn-secondary" id="recovered-dismiss-btn">Dismiss</button></div>
   </div>
 
+  <!-- First run on this PC: a calm full-window screen while the tools are set
+       up; everything behind it is inert until it fades out (see setup.ts). -->
+  <section class="setup-screen" id="setup-screen" aria-labelledby="setup-title" hidden>
+    <div class="setup-card">
+      <span class="app-icon" aria-hidden="true"><i data-icon="music"></i></span>
+      <p class="setup-app-name">USB Music Manager</p>
+      <div aria-live="polite">
+        <h1 class="setup-title" id="setup-title">Getting ready</h1>
+        <p class="setup-lead" id="setup-lead">This happens once and takes a minute or two. Keep the internet connected.</p>
+      </div>
+      <div class="setup-code" id="setup-code"></div>
+      <div class="setup-progress-box" id="setup-screen-progress">
+        <div class="setup-progress-row">
+          <div class="progress-track" id="setup-screen-track" role="progressbar" aria-label="Getting ready" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="setup-screen-bar"></div></div>
+          <span class="setup-percent" id="setup-percent" aria-hidden="true">0%</span>
+        </div>
+        <p class="setup-step" id="setup-step" role="status">Starting…</p>
+      </div>
+      <div class="setup-actions" id="setup-actions" hidden>
+        <button class="link-btn" id="setup-report-btn">Report a problem…</button>
+        <button class="btn btn-primary" id="setup-try-btn"><i data-icon="retry"></i>Try again</button>
+      </div>
+    </div>
+  </section>
+
   <div id="app">
     <aside class="sidebar">
       <div class="sidebar-header">
@@ -156,7 +181,8 @@
           <button class="btn btn-secondary" id="cancel-all-btn" hidden>Cancel all waiting…</button>
           <button class="btn btn-secondary" id="retry-all-btn" hidden><i data-icon="retry"></i>Retry all failed</button>
         </div>
-        <div class="list" id="queue-list"></div>
+        <!-- Active songs, then finished ones: two keyed lists (see queue.ts) -->
+        <div class="list" id="queue-list"><div class="q-part" id="queue-active"></div><div class="q-part" id="queue-done"></div></div>
       </section>
 
       <!-- Settings -->

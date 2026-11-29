@@ -32,7 +32,7 @@ const search = {
   /** "More results" is loading: keep showing the results we have. */
   loadingMore: false,
   lastQuery: '',
-  /** Waiting for first-time setup; runs as soon as search works. */
+  /** Waiting for the downloader to be set up; runs as soon as search works. */
   pendingQuery: '',
   count: PAGE,
 };
@@ -159,7 +159,7 @@ function render(): void {
     setHtml(list, !search.pendingQuery ? loadingState(`Searching for “${search.lastQuery}”…`)
       // The banner at the top says what went wrong and offers "Try again".
       : ytdlp?.status === 'error' ? emptyState('clock', `Your search for “${search.pendingQuery}” is waiting`, 'The app couldn’t finish setting up yet (see the message at the top). Your search runs by itself as soon as it’s ready.')
-      : loadingState('Getting ready (first run only). Your search runs by itself in a moment…'));
+      : loadingState('Getting the downloader ready. Your search runs by itself in a moment…'));
     return;
   }
   if (!results.length) {
@@ -213,9 +213,11 @@ export function initSearch(): void {
       if (isPlaying('preview', r.url)) stopPlayer(); // second click stops
       else void playPreview(r.url, r.title, r.thumbnail);
     }
-    if (action === 'add') void addSongs([{ url: r.url, title: r.title, thumbnail: r.thumbnail }]);
+    if (action === 'add') void addSongs([{ url: r.url, title: r.title, thumbnail: r.thumbnail }], target as HTMLButtonElement);
   });
-  el('add-all-btn').addEventListener('click', () =>
-    void addSongs(search.results.filter(r => addState(r.url) === 'none').map(r => ({ url: r.url, title: r.title, thumbnail: r.thumbnail }))));
+  const addAll = el<HTMLButtonElement>('add-all-btn');
+  addAll.addEventListener('click', () =>
+    void addSongs(search.results.filter(r => addState(r.url) === 'none').map(r => ({ url: r.url, title: r.title, thumbnail: r.thumbnail })), addAll)
+      .then(renderIfShown)); // "All added" stays disabled once the hold is over
   el('show-playlist-btn').addEventListener('click', () => { if (search.playlistUrl) void runSearch(search.playlistUrl); });
 }

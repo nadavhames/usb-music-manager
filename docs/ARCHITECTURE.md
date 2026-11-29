@@ -125,8 +125,15 @@ a FIFO lock:
   for an in-flight copy.
 - **Offline.** Songs wait as "pending — no internet" rather than failing. The
   download worker backs off (30 s → 5 min) and resumes at once when Windows
-  reports the connection is back. First-time setup retries the same way and
-  has a "Try again" button.
+  reports the connection is back. Setting up the tools retries the same way
+  and has a "Try again" button.
+- **First run.** The very first time on a PC, a full-window setup screen
+  (`setup.ts`) shows one progress bar while the tools install, and the rest of
+  the window is `inert` until they're ready; then it fades out onto
+  "Find music". "First run" means the tools have never been ready here: not
+  remembered as done (`setupDone` in the window's local storage) and no tool
+  reports a version. Later installs (updates, a tool removed by antivirus)
+  only show the small banner, and the app stays usable.
 
 ## Error handling
 
@@ -350,7 +357,8 @@ global keys and boots the window.
 | `api.ts` | The typed RPC calls (a promise each, even while the app starts) |
 | `ui.ts` | Toasts, `outcome` (one way to report a result), `run` (busy button plus error toast), the confirm dialog, empty states, the code chip and filter boxes |
 | `nav.ts` | The screen registry: `showView`, and `whenShown`, which re-renders only the screen on view |
-| `player.ts`, `add.ts`, `report.ts`, `banners.ts`, `sidebar.ts` | Shared pieces (`report.ts` has the "Report a problem…" dialog; `sidebar.ts` derives the "All songs copied" moment from the queue) |
+| `player.ts`, `add.ts`, `report.ts`, `banners.ts`, `sidebar.ts` | Shared pieces (`report.ts` has the "Report a problem…" dialog; `sidebar.ts` derives the "All songs copied" moment from the queue; `add.ts` ignores a second click while an add is on its way) |
+| `setup.ts` | The first-run setup screen, the overall setup percentage and "Try again" for the tools (also used by the banner and Settings) |
 | `views/*.ts` | One module per screen: library ("My songs"), health (its notice), search, queue (Downloads), settings |
 
 The bundle is built as an IIFE (`format: "iife"` in `electrobun.config.ts`),
@@ -409,7 +417,9 @@ icons, wording).
   "| Official Audio" is removed from names, which show up on car displays.
   Meaningful tags like "(Live)", "(Remix)" or "(Remastered)" are kept.
 - **First launch opens on "Find music"**, the user's goal, not on an empty
-  USB screen.
+  USB screen. On the very first run the setup screen comes first and nothing
+  else can be used until the tools are ready, so no search or song silently
+  waits behind a banner.
 
 The `ux` review renders every screen in about 40 states (first run, offline,
 no stick, empty stick, damaged, unreadable, locked, full, two sticks, every
@@ -451,8 +461,13 @@ them touches the page unless the result differs from what is already there.
 - **Lists are keyed** (`reconcile`). Rows are matched by id. Only rows whose
   HTML changed are replaced, new ones are inserted, and gone ones removed.
   Everything else stays untouched. A replaced row keeps its already-decoded
-  thumbnail and its keyboard focus. In the long lists, scrolling by one row
-  adds one row and removes one.
+  thumbnail and its keyboard focus (on the same action, else the row's first
+  control); when a focused row goes away, focus moves to the next row, else
+  the previous one. In the long lists, scrolling by one row adds one row and
+  removes one.
+- **Downloads is two keyed lists**, active songs and finished ones, so a song
+  that finishes is one row removed and one inserted, instead of moving every
+  row between its old and new place.
 - **Progress ticks** update the bar and the status text in place. Only a
   change of stage (downloading → converting → copying) replaces the row.
 - **Lookups are cached.** "Is this added / on the stick?" uses sets that are
@@ -467,6 +482,7 @@ Measured in the test harness with 2,000 songs:
 | Repeated progress tick | 0 |
 | A progress tick | 2 (bar + text) |
 | One song changes stage | 1 row of 5 replaced |
+| One song finishes at the top of 300 (Downloads) | 1 removed + 1 inserted (it was every row) |
 | A song is added (search results) | only its row (plus any row whose state changed) |
 | Free space changed (My songs; nothing on other screens) | 2 (bar + text) |
 | Scrolling My songs by one row | +1 / −1 row of 30 |
@@ -510,7 +526,7 @@ Looked at and deliberately **not** changed:
 | Gap | Fix |
 | --- | --- |
 | Downloads needed a "Download to USB" click and a plugged-in stick | Downloads start immediately; copying happens automatically when the stick appears |
-| yt-dlp had to be installed and updated by hand | Fully automatic, with a first-run progress banner |
+| yt-dlp had to be installed and updated by hand | Fully automatic, with a first-run setup screen (and a small banner for later installs) |
 | `confirm()` dialogs froze the UI | Non-blocking modal |
 | Raw yt-dlp errors | Plain-language errors, with "details" on demand and a Retry button |
 | Separate players for library and preview; both could play at once | One player bar; preview has "Add to USB" |

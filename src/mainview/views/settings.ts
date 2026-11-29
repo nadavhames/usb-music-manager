@@ -6,7 +6,7 @@ import { defineView, whenShown } from '../nav';
 import { openReportDialog } from '../report';
 import { state, subscribe } from '../store';
 import { outcome, pill, run } from '../ui';
-import { retrySetup } from '../banners';
+import { retrySetup } from '../setup';
 
 // ============================================================
 // "Settings": theme, the downloader (one plain line; versions behind
@@ -117,7 +117,7 @@ export function initSettings(): void {
   });
   el('import-history-btn').addEventListener('click', async () => {
     const r = await run(() => api.importHistory(), { button: el<HTMLButtonElement>('import-history-btn') });
-    if (r) outcome(!r.error, r.added ? `Added ${plural(r.added, 'song')} to your History` : 'Nothing new in that file', r, 'Couldn’t read that file.');
+    if (r && !r.cancelled) outcome(!r.error, r.added ? `Added ${plural(r.added, 'song')} to your History` : 'Nothing new in that file', r, 'Couldn’t read that file.');
   });
   const appUpdate = el<HTMLButtonElement>('check-app-update-btn');
   appUpdate.addEventListener('click', async () => {

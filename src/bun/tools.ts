@@ -461,7 +461,7 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
     vanished[name] = (vanished[name] ?? 0) + 1;
     if (vanished[name]! > 3 && !opts.force) {
       const error = 'Something on this PC, usually antivirus, keeps deleting part of the downloader. ' +
-        `Allow the folder ${TOOLS_DIR} in your antivirus, then choose Check now.`;
+        `Allow the folder ${TOOLS_DIR} in your antivirus. The app then tries again.`;
       setStatus(name, 'error', { error, incident: recordIncident('T', new AppError('tools-not-ready', error, undefined, 'tool-vanished'), { tool: name }) });
       return 'failed';
     }
@@ -533,8 +533,8 @@ function friendlyToolError(msg: string): { shown: string; offline: boolean } {
   }
   if (/Not available for this computer/.test(msg)) return { shown: msg, offline: false };
   if (/checksum/i.test(msg)) return { shown: 'A download arrived damaged. The app tries again by itself.', offline: false };
-  if (/No space left|ENOSPC/i.test(msg)) return { shown: 'Your computer’s disk is full. Free up some space, then choose Check now.', offline: false };
-  return { shown: 'Couldn’t set up the downloader. The app tries again later, or choose Check now.', offline: false };
+  if (/No space left|ENOSPC/i.test(msg)) return { shown: 'Your computer’s disk is full. Free up some space; the app then tries again.', offline: false };
+  return { shown: 'Couldn’t set up the downloader. The app tries again by itself.', offline: false };
 }
 
 // --------------------------------------------------------------------------

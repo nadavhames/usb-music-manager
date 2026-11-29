@@ -369,6 +369,33 @@ code {
 .setup-progress { width: 160px; }
 .setup-progress .progress-track { margin-top: 0; }
 
+/* ---------- First run: the full-window setup screen (setup.ts) ----------
+   Covers the app (which is inert behind it) but not dialogs, toasts or the
+   "closing" banner. Fades out with opacity only. */
+.setup-screen {
+  position: fixed; inset: 0; z-index: 100;
+  display: flex; align-items: center; justify-content: center;
+  padding: var(--sp-6) var(--pad-x);
+  background: var(--bg);
+  transition: opacity 300ms ease;
+}
+.setup-screen.leaving { opacity: 0; pointer-events: none; }
+.setup-card { width: min(400px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; }
+.setup-card .app-icon { width: 48px; height: 48px; border-radius: var(--r-lg); }
+.setup-card .app-icon .i { width: 24px; height: 24px; }
+.setup-app-name { margin: var(--sp-2) 0 var(--sp-6); font-size: var(--fs-lg); line-height: 24px; font-weight: 600; }
+.setup-title { font-size: var(--fs-xl); line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
+.setup-lead { margin-top: var(--sp-2); color: var(--text-muted); }
+.setup-code { margin-top: var(--sp-3); }
+.setup-code:empty { display: none; }
+.setup-progress-box { width: 100%; margin-top: var(--sp-5); }
+.setup-progress-row { display: flex; align-items: center; gap: var(--sp-3); }
+.setup-progress-row .progress-track { flex: 1; height: 6px; margin-top: 0; }
+.setup-percent { min-width: 32px; text-align: right; font-size: var(--fs-xs); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.setup-step { margin-top: var(--sp-2); font-size: var(--fs-xs); line-height: 18px; color: var(--text-muted); }
+.setup-actions { display: flex; align-items: center; gap: var(--sp-4); margin-top: var(--sp-5); }
+#close-banner { position: relative; z-index: 101; } /* closing stays possible above the setup screen */
+
 /* ---------- App shell ---------- */
 #app { display: flex; flex: 1; min-height: 0; }
 
@@ -559,7 +586,7 @@ code {
 .vlist-window > .row { height: var(--row-h); }
 
 /* Lists that aren't virtualised: skip rendering rows that are off screen */
-#search-results > .row, #queue-list > .row { content-visibility: auto; contain-intrinsic-size: auto var(--row-h); }
+#search-results > .row, .q-part > .row { content-visibility: auto; contain-intrinsic-size: auto var(--row-h); }
 
 /* "Delete several" mode (the notice's "Free up space…" is what started it) */
 [data-selecting="true"] [data-action="free-space"] { display: none; }

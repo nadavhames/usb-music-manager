@@ -9,9 +9,9 @@ import { isPaused, isPlaying, playUsb, setNextSong, stopPlayer, togglePause } fr
 import { isAttached, isReady, loadPref, savePref, setBackup, setUsb, state, subscribe } from '../store';
 import { icon } from '../icons';
 import { songMeta, songSearchText, songTitle, songTooltip } from '../songs';
-import { bindFilter, confirmDialog, emptyState, findMusicButton, label, loadingState, outcome, pill, run, setLabel, thumbImg, toast } from '../ui';
+import { bindFilter, confirmDialog, emptyState, findMusicButton, label, loadingState, outcome, pill, run, setLabel, thumbImg, toast, toastProblem } from '../ui';
 import { VirtualList } from '../vlist';
-import { onFreeUpSpace, renderHealth } from './health';
+import { onFreeUpSpace, renderHealth, watchManualCheck } from './health';
 
 // ============================================================
 // "My songs": every song the user has — the songs on the stick and their
@@ -52,7 +52,9 @@ type Scope = 'all' | 'on' | 'off';
 const isScope = (v: string | undefined): v is Scope => v === 'all' || v === 'on' || v === 'off';
 
 let filter = '';
-let sort: Sort = (() => { const v = loadPref('librarySort'); return isSort(v) ? v : 'name'; })();
+/** The user's chosen sort ("Free up space…" shows the biggest first only while selecting). */
+const savedSort = (): Sort => { const v = loadPref('librarySort'); return isSort(v) ? v : 'name'; };
+let sort: Sort = savedSort();
 let scope: Scope = 'all';
 /** "Delete several" mode (only the songs on the USB are listed). */
 let selecting = false;
@@ -150,13 +152,16 @@ function renderSpace(): void {
   setText(el('space-fits'), state.usb.isFull ? 'Full' : `Room for about ${state.usb.estimatedSongsFit ?? 0} more songs`);
 }
 
+/** History songs that aren't on the USB and aren't already in Downloads. */
+const missingSongs = (): BackupSong[] => state.backup.filter(b => !isOnUsb(b) && addState(b.youtubeUrl) === 'none');
+
 function renderRestore(): void {
   const btn = el<HTMLButtonElement>('restore-all-btn');
   const ready = isReady(state.usb);
   // Until the stick has been fully read (and old names matched), "missing"
   // would wrongly be everything → duplicate downloads. Wait for it.
   const settling = state.usb.activity === 'scan' || state.usb.healthRunning;
-  const missing = ready ? state.backup.filter(b => !isOnUsb(b)).length : 0;
+  const missing = ready ? missingSongs().length : 0;
   // Shown while there is something to add (or something to wait for); "nothing missing" needs no button.
   setHidden(btn, !state.backup.length || selecting || (ready && !settling && !missing));
   setDisabled(btn, !ready || settling || !missing);
@@ -189,7 +194,7 @@ const showAll = (text = 'Show all songs'): string => `<button class="btn btn-sec
 function render(): void {
   const u = state.usb;
   const ready = isReady(u);
-  if (selecting && !ready) { selecting = false; selected.clear(); }
+  if (selecting && !ready) { selecting = false; selected.clear(); sort = savedSort(); }
   renderSpace();
   renderHealth();
   renderRestore();
@@ -260,6 +265,13 @@ function render(): void {
 function setSelecting(on: boolean): void {
   selecting = on;
   selected.clear();
+  if (on) {
+    // The filter box is hidden while selecting: don't leave a filter applied that nobody can see.
+    el<HTMLInputElement>('library-filter').value = '';
+    filter = '';
+  } else {
+    sort = savedSort(); // "Free up space…" sorted by size only for the selection
+  }
   render();
 }
 
@@ -269,19 +281,27 @@ function freeUpSpace(): void {
   setSelecting(true);
 }
 
+/** Say so when the USB was swapped while a "Delete?" question was open: nothing is deleted then. */
+function sameUsb(driveId: string | undefined): boolean {
+  if (isReady(state.usb) && state.usb.drive?.id === driveId) return true;
+  toast('Your USB changed, so nothing was deleted. Please try again.', 'error');
+  return false;
+}
+
 // ── Actions ──
 
 async function deleteOne(e: Entry, button: HTMLButtonElement): Promise<void> {
   const song = e.song!;
+  const driveId = state.usb.drive?.id; // the USB the user is looking at, not whichever is there after the question
   const ok = await confirmDialog({
     title: 'Delete from USB?',
     body: `“${e.title}” is removed from your USB. `
       + (e.hist ? 'It stays in “My songs”, so you can add it back later.' : 'This app didn’t add it, so it can’t be added back from here.'),
     ok: 'Delete',
   });
-  if (!ok) return;
+  if (!ok || !sameUsb(driveId)) return;
   if (isPlaying('usb', song.relPath)) stopPlayer();
-  const r = await run(() => api.deleteSong(song.relPath, state.usb.drive?.id), { button });
+  const r = await run(() => api.deleteSong(song.relPath, driveId), { button });
   if (r) outcome(r.success, null, r, 'Couldn’t delete the song.');
 }
 
@@ -289,6 +309,7 @@ async function deleteSelected(): Promise<void> {
   const rels = [...selected];
   if (!rels.length) return;
   const unknown = state.songs.filter(s => selected.has(s.relPath) && !historyOf(s)).length;
+  const driveId = state.usb.drive?.id;
   const ok = await confirmDialog({
     title: `Delete ${plural(rels.length, 'song')} from your USB?`,
     body: unknown === 0 ? 'They stay in “My songs”, so you can add them back later.'
@@ -297,10 +318,13 @@ async function deleteSelected(): Promise<void> {
     ok: 'Delete',
   });
   if (!ok) return;
+  if (!sameUsb(driveId)) { setSelecting(false); return; } // the selection was of the other USB's songs
   if (state.player.kind === 'usb' && selected.has(state.player.key)) stopPlayer();
-  const r = await run(() => api.deleteSongs(rels, state.usb.drive?.id), { button: el<HTMLButtonElement>('delete-selected-btn') });
+  const r = await run(() => api.deleteSongs(rels, driveId), { button: el<HTMLButtonElement>('delete-selected-btn') });
   if (!r) return;
-  outcome(!r.error, `Deleted ${plural(r.deleted, 'song')}`, r, 'Couldn’t delete the songs.');
+  const failed = rels.length - r.deleted;
+  if (r.deleted && failed > 0) toastProblem(`Deleted ${plural(r.deleted, 'song')}. ${failed} couldn’t be deleted.`, r.incident);
+  else outcome(!r.error && failed <= 0, `Deleted ${plural(r.deleted, 'song')}`, r, 'Couldn’t delete the songs.');
   setSelecting(false);
 }
 
@@ -317,10 +341,11 @@ async function forget(e: Entry): Promise<void> {
 }
 
 async function restoreMissing(): Promise<void> {
-  const ids = state.backup.filter(b => !isOnUsb(b)).map(b => b.id);
+  const ids = missingSongs().map(b => b.id);
+  if (!ids.length) return;
   const r = await run(() => api.restore(ids), { button: el<HTMLButtonElement>('restore-all-btn') });
   if (!r) return;
-  toast(r.added ? `Adding ${plural(r.added, 'song')} to your USB. See Downloads.` : 'Nothing to add');
+  toast(r.added ? `Adding ${plural(r.added, 'song')} to your USB. See Downloads.` : r.skipped ? 'Already in Downloads' : 'Nothing to add');
   if (r.added) showView('queue');
 }
 
@@ -354,7 +379,11 @@ function initMenu(): void {
     if (action === 'sort' && isSort(v)) { sort = v; savePref('librarySort', sort); render(); }
     else if (action === 'select') setSelecting(true);
     else if (action === 'open-folder') void run(() => api.openUsbFolder()).then(r => { if (r) outcome(r.success, null, r, 'Couldn’t open the USB.'); });
-    else if (action === 'check') { toast('Checking your USB…'); void run(() => api.checkHealth()).then(s => { if (s) setUsb(s); }); }
+    else if (action === 'check') {
+      toast('Checking your USB…');
+      watchManualCheck(); // says "No problems found" when it ends well
+      void run(() => api.checkHealth()).then(s => { if (s) setUsb(s); });
+    }
   });
   document.addEventListener('click', e => { if (menu.open && !menu.contains(e.target as Node)) close(); });
   menu.addEventListener('keydown', e => {
@@ -367,7 +396,7 @@ let menuFor: { key: string; button: HTMLElement } | null = null;
 
 function openRowMenu(key: string, button: HTMLElement): void {
   const m = el('row-menu');
-  if (menuFor?.button === button) { closeRowMenu(true); return; } // second click closes
+  if (menuFor?.key === key) { closeRowMenu(true); return; } // second click closes (the row may have been redrawn)
   closeRowMenu();
   menuFor = { key, button };
   setAttr(button, 'aria-expanded', 'true');
@@ -379,13 +408,21 @@ function openRowMenu(key: string, button: HTMLElement): void {
   m.querySelector<HTMLElement>('button')?.focus();
 }
 
+/** The row's "⋯" as it is now (the row may have been redrawn while its menu was open). */
+function rowMenuButton(key: string, old: HTMLElement): HTMLElement | null {
+  if (old.isConnected) return old;
+  const row = Array.from(el('song-list').querySelectorAll<HTMLElement>('.row')).find(r => r.dataset['k'] === key);
+  return row?.querySelector<HTMLElement>('[data-action="row-menu"]') ?? null;
+}
+
 function closeRowMenu(refocus = false): void {
   if (!menuFor) return;
-  const { button } = menuFor;
+  const { key } = menuFor;
+  const button = rowMenuButton(key, menuFor.button);
   menuFor = null;
   setHidden(el('row-menu'), true);
-  setAttr(button, 'aria-expanded', 'false');
-  if (refocus && button.isConnected) button.focus();
+  if (button) setAttr(button, 'aria-expanded', 'false');
+  if (refocus) button?.focus();
 }
 
 function initRowMenu(): void {
@@ -397,7 +434,10 @@ function initRowMenu(): void {
   });
   m.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeRowMenu(true); } });
   document.addEventListener('click', e => {
-    if (menuFor && !m.contains(e.target as Node) && !menuFor.button.contains(e.target as Node)) closeRowMenu();
+    if (!menuFor) return;
+    const t = e.target as Node;
+    const button = rowMenuButton(menuFor.key, menuFor.button);
+    if (!m.contains(t) && !button?.contains(t)) closeRowMenu();
   });
   el('song-list').addEventListener('scroll', () => closeRowMenu(), { passive: true });
   window.addEventListener('resize', () => closeRowMenu());
@@ -424,7 +464,7 @@ export function initLibrary(): void {
     const s = e.song;
     if (action === 'play' && s) { if (isPlaying('usb', s.relPath)) togglePause(); else playUsb(s); }
     else if (action === 'delete' && s) void deleteOne(e, target as HTMLButtonElement);
-    else if (action === 'readd' && e.hist) void addSongs([{ url: e.hist.youtubeUrl, title: e.hist.title, thumbnail: e.hist.thumbnail }]);
+    else if (action === 'readd' && e.hist) void addSongs([{ url: e.hist.youtubeUrl, title: e.hist.title, thumbnail: e.hist.thumbnail }], target as HTMLButtonElement);
     else if (action === 'row-menu') openRowMenu(e.key, target);
   });
   songList.addEventListener('keydown', e => {

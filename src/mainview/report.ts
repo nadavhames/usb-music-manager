@@ -1,5 +1,6 @@
 import { api } from './api';
 import { el, setHidden, setText } from './dom';
+import { errMsg } from './format';
 import { confirmDialog, outcome, run, setLabel, toast } from './ui';
 import { state } from './store';
 
@@ -20,15 +21,16 @@ export async function copyReport(code?: string): Promise<void> {
  * One click: post the report from this (browser) view to the developer's
  * Web3Forms address — their free plan only accepts browser-side sending.
  * Anything going wrong falls back to opening the user's email program.
+ * Resolves to how to tell the user the result (shown once the dialog is closed).
  */
-async function sendReport(code?: string): Promise<void> {
-  const viaEmailApp = async (): Promise<void> => {
-    const r = await run(() => api.openReportEmail(code));
-    if (r) outcome(r.success, 'Your email program opened. Paste the report (Ctrl+V) and press Send.', r, 'Couldn’t open your email program.');
+async function trySend(code?: string): Promise<() => void> {
+  const viaEmailApp = async (): Promise<() => void> => {
+    const r = await api.openReportEmail(code).catch((e: unknown) => ({ success: false, error: errMsg(e) }));
+    return () => outcome(r.success, 'Your email program opened. Paste the report (Ctrl+V) and press Send.', r, 'Couldn’t open your email program.');
   };
   try {
     const p = await api.getEmailReport(code);
-    if (!p.formKey) { await viaEmailApp(); return; }
+    if (!p.formKey) return await viaEmailApp();
     const res = await fetch('https://api.web3forms.com/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -36,12 +38,17 @@ async function sendReport(code?: string): Promise<void> {
       signal: AbortSignal.timeout(20_000),
     });
     const j = await res.json().catch(() => ({})) as { success?: boolean };
-    if (res.ok && j.success) toast('Report sent. Thank you!');
-    else await viaEmailApp();
+    if (res.ok && j.success) return () => toast('Report sent. Thank you!');
+    return await viaEmailApp();
   } catch {
-    await viaEmailApp();
+    return await viaEmailApp();
   }
 }
+
+async function sendReport(code?: string): Promise<void> { (await trySend(code))(); }
+
+/** A report is being sent from the dialog (it can take up to 20 s on a slow connection). */
+let sending = false;
 
 export async function askEmailReport(): Promise<void> {
   const oneClick = !!state.settings?.support?.oneClick;
@@ -85,7 +92,7 @@ export function openReportDialog(): void {
     setText(el('report-text'), oneClick
       ? 'Send a report to the developer. It’s sent by email over the internet, in one click.'
       : 'Send a report to the developer. Your email program opens with a message ready to send.');
-    setLabel(main, oneClick ? 'Send report' : 'Open email');
+    if (!sending) setLabel(main, oneClick ? 'Send report' : 'Open email'); // keep "Sending…" while it is
   } else {
     setText(el('report-text'), 'Copy a report of what went wrong, then paste it into an email or message to whoever helps you.');
     setLabel(main, 'Copy problem report');
@@ -102,9 +109,21 @@ function initReportDialog(): void {
     const b = (e.target as Element).closest<HTMLElement>('[data-report]');
     if (!b) return;
     const how = b.dataset['report'];
+    if (sending) return; // one report at a time
+    if (how === 'main' && canEmail()) {
+      // Sending can take a while: keep the dialog open with the button busy, then say how it went.
+      sending = true;
+      const oneClick = !!state.settings?.support?.oneClick;
+      void run(() => trySend(), { button: b as HTMLButtonElement, label: oneClick ? 'Sending…' : 'Opening…' }).then(say => {
+        sending = false;
+        if (dlg.open) dlg.close();
+        say?.();
+      });
+      return;
+    }
     // Close first: the GitHub question and the results (toasts) show without it.
     dlg.close();
-    if (how === 'main') void (canEmail() ? sendReport() : copyReport());
+    if (how === 'main') void copyReport();
     else if (how === 'copy') void copyReport();
     else if (how === 'save') void saveReport();
     else if (how === 'github') void askGithubReport();

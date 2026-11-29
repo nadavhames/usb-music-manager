@@ -34,8 +34,12 @@ function historyFor(key: string): BackupSong | undefined {
 /**
  * Which file on the stick each History song is, and the other way round.
  * A History song can be on the stick under any name it could have had: the
- * stored file name, or the names the old app (v0.0.x) used. Rebuilt only when
- * the song list or History is replaced.
+ * stored file name, or the names the old app (v0.0.x) used. Each file belongs
+ * to one History song at most: exact stored names are matched first, then the
+ * old names only for files nobody has claimed (two songs with the same title
+ * must not share one file, or the missing one is never offered again and
+ * deleting either row deletes the other's file). Rebuilt only when the song
+ * list or History is replaced.
  */
 interface Match { songs: Song[]; backup: BackupSong[]; fileOf: Map<BackupSong, Song>; historyOf: Map<Song, BackupSong> }
 let match: Match | null = null;
@@ -45,13 +49,16 @@ function matched(): Match {
   for (const s of state.songs) byPath.set(s.relPath.toLowerCase(), s);
   const fileOf = new Map<BackupSong, Song>();
   const historyOf = new Map<Song, BackupSong>();
+  const claim = (b: BackupSong, s: Song): void => { fileOf.set(b, s); historyOf.set(s, b); };
   for (const b of state.backup) {
-    for (const n of [b.filename, `${legacyName(b.title)}.mp3`, `${safeName(b.title)}.mp3`, `Music/${safeName(b.title)}.mp3`]) {
+    const s = byPath.get(b.filename.toLowerCase());
+    if (s && !historyOf.has(s)) claim(b, s);
+  }
+  for (const b of state.backup) {
+    if (fileOf.has(b)) continue;
+    for (const n of [`${legacyName(b.title)}.mp3`, `${safeName(b.title)}.mp3`, `Music/${safeName(b.title)}.mp3`]) {
       const s = byPath.get(n.toLowerCase());
-      if (!s) continue;
-      fileOf.set(b, s);
-      if (!historyOf.has(s)) historyOf.set(s, b);
-      break;
+      if (s && !historyOf.has(s)) { claim(b, s); break; }
     }
   }
   match = { songs: state.songs, backup: state.backup, fileOf, historyOf };

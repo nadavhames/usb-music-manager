@@ -1,6 +1,6 @@
 import type { QueueItem, QueueStatus } from '../../shared/types';
 import { api } from '../api';
-import { el, esc, onAction, reconcile, replaceRow, rowPatched, setHidden, setStyle, setText } from '../dom';
+import { el, esc, focusedRow, onAction, reconcile, refocusRow, replaceRow, rowPatched, setHidden, setStyle, setText } from '../dom';
 import { plural } from '../format';
 import { defineView, whenShown } from '../nav';
 import { isReady, state, subscribe } from '../store';
@@ -41,7 +41,7 @@ function usbBlock(): { short: string; title: string; advice: string; warn: boole
 
 function statusText(i: QueueItem): string {
   switch (i.status) {
-    case 'pending': return i.error ? 'Waiting for internet…' : state.tools && !state.tools.ready ? 'Waiting for first-time setup…' : 'Waiting…';
+    case 'pending': return i.error ? 'Waiting for internet…' : state.tools && !state.tools.ready ? 'Waiting for the downloader…' : 'Waiting…';
     case 'downloading': return `Downloading… ${i.progress}%${i.progressNote ? ` · ${i.progressNote}` : ''}`;
     case 'converting': return 'Converting to MP3…';
     case 'waiting-usb': { const b = usbBlock(); return b ? `Downloaded · ${b.short}` : i.error ?? 'Downloaded · copying shortly'; }
@@ -110,12 +110,21 @@ function render(): void {
   renderNotice(waiting);
 
   if (!q.length) {
-    reconcile(el('queue-list'), [{ key: 'empty', html: emptyState('download', 'Nothing downloading', 'Songs you add show up here while they download and copy to your USB.', findMusicButton) }]);
+    reconcile(el('queue-active'), [{ key: 'empty', html: emptyState('download', 'Nothing downloading', 'Songs you add show up here while they download and copy to your USB.', findMusicButton) }]);
+    reconcile(el('queue-done'), []);
     return;
   }
-  // Active first (in order), then finished newest first.
-  const ordered = [...q.filter(i => ACTIVE.has(i.status)), ...q.filter(i => !ACTIVE.has(i.status)).sort((a, b) => b.addedAt - a.addedAt)];
-  reconcile(el('queue-list'), ordered.map(i => ({ key: i.id, html: queueRow(i) })));
+  // Active first (in order), then finished newest first — in two lists, so a
+  // song that finishes is one row out of the first and one into the second
+  // (one list would move every row between them).
+  // Keyboard focus: a song that finishes hands it to the next active row; a
+  // retried one takes it along to the active list.
+  const host = el('queue-list');
+  const focus = focusedRow(host);
+  reconcile(el('queue-active'), q.filter(i => ACTIVE.has(i.status)).map(i => ({ key: i.id, html: queueRow(i) })));
+  reconcile(el('queue-done'), q.filter(i => !ACTIVE.has(i.status)).sort((a, b) => b.addedAt - a.addedAt).map(i => ({ key: i.id, html: queueRow(i) })),
+    k => !q.some(i => i.id === k));
+  refocusRow(host, focus);
 }
 
 /** One notice for the one thing holding the list up (if any). */
@@ -132,7 +141,7 @@ function renderNotice(waiting: number): void {
       actions: '<button class="btn btn-secondary" data-action="free-space">Free up space…</button>' });
   } else if (tools && !tools.ready && state.queue.some(i => ACTIVE.has(i.status))) {
     if (broken) showNotice(notice, 'warn', { title: 'The downloader isn’t ready', text: `${esc(broken.error ?? 'Setup didn’t finish.')} Click “Check now” in Settings to try again.` });
-    else showNotice(notice, 'info', { busy: true, title: 'Setting up the downloader', text: 'First run only. Downloads start by themselves in a moment.' });
+    else showNotice(notice, 'info', { busy: true, title: 'Setting up the downloader', text: 'Downloads start by themselves in a moment.' });
   } else if (state.queue.some(i => i.status === 'pending' && i.error)) {
     showNotice(notice, 'warn', { title: 'No internet connection', text: 'Downloads carry on by themselves when it’s back.' });
   } else {
