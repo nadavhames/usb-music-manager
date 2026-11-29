@@ -39,6 +39,8 @@ export interface QueueItem {
   errorDetail?: string;
   /** Push messages omit errorDetail (it can be KBs per item); this says one exists. */
   hasDetail?: boolean;
+  /** Problem code to read over the phone, e.g. "D22-7KQ4" (see docs/ERROR_CODES.md). */
+  incident?: string;
   /** e.g. "1.2 MiB/s · 0:12 left" while downloading. */
   progressNote?: string;
   /** Final file name used on the USB (set once copied). */
@@ -111,6 +113,8 @@ export interface RepairResult {
   /** User declined the Windows permission prompt. */
   cancelled?: boolean;
   requeued?: number;
+  /** Problem code when it failed. */
+  incident?: string;
 }
 
 /** See UsbController for the transition table. */
@@ -160,6 +164,8 @@ export interface ToolState {
   /** yt-dlp only: release channel in use. */
   channel?: 'stable' | 'nightly';
   error?: string;
+  /** Problem code for `error`. */
+  incident?: string;
   checkedAt?: number;
   source?: 'managed' | 'system';
 }
@@ -183,6 +189,8 @@ export interface SearchResponse {
   error?: string;
   /** AppError code, e.g. 'tools-not-ready' (search is retried automatically), 'network', 'video', 'cancelled'. */
   errorCode?: string;
+  /** Problem code to read over the phone. */
+  incident?: string;
 }
 
 export interface AppSettings {
@@ -192,6 +200,8 @@ export interface AppSettings {
   appVersion: string;
   /** Data file that had to be recovered at startup, if any. */
   recoveredFiles: string[];
+  /** Build-time support contact: shows "Email the developer" when set. */
+  support: { email: boolean; oneClick: boolean };
 }
 
 // --------------------------------------------------------------------------
@@ -199,7 +209,7 @@ export interface AppSettings {
 // --------------------------------------------------------------------------
 
 type Empty = Record<string, never>;
-type Ok = { success: boolean; error?: string };
+type Ok = { success: boolean; error?: string; incident?: string };
 type Started = { started: boolean; error?: string };
 export type UsbOperation = 'eject' | 'repair' | 'format';
 
@@ -225,7 +235,7 @@ export type AppRPC = {
       /** `count`: how many search results (12 by default; "More results" asks for more). */
       searchYoutube:        { params: { query: string; count?: number }; response: SearchResponse };
       /** Resolves the stream; `path` is then played via the local server. */
-      getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { path?: string; error?: string; errorCode?: string } };
+      getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { path?: string; error?: string; errorCode?: string; incident?: string } };
       // Queue
       addToQueue:           { params: { items: { url: string; title: string; thumbnail?: string }[] }; response: { added: number; skipped: number } };
       cancelQueueItem:      { params: { id: string }; response: Ok };
@@ -254,6 +264,20 @@ export type AppRPC = {
       checkToolUpdates:     { params: Empty; response: Started };
       checkAppUpdate:       { params: Empty; response: { available: boolean; version?: string; error?: string } };
       openLogsFolder:       { params: Empty; response: Ok };
+      /** Copies a full problem report (newest problems first; `code` first if given) to the clipboard. */
+      copyProblemReport:    { params: { code?: string }; response: Ok };
+      /** Saves the same report to the Desktop and shows it in Explorer (to attach to an email). */
+      saveProblemReport:    { params: { code?: string }; response: { path?: string; error?: string } };
+      /** Copies the report and opens a pre-filled GitHub issue in the browser (public!). */
+      reportOnGithub:       { params: { code?: string }; response: Ok };
+      /**
+       * What "Email the developer" needs. With `formKey` the UI posts the report
+       * itself (Web3Forms only allows browser-side sending on its free plan);
+       * otherwise — or if that fails — call `openReportEmail`.
+       */
+      getEmailReport:       { params: { code?: string }; response: { subject: string; report: string; formKey?: string } };
+      /** Copies the full report and opens the user's mail app addressed to the developer. */
+      openReportEmail:      { params: { code?: string }; response: Ok };
       // App update / closing
       applyUpdate:          { params: Empty; response: Ok };
       /** Close even though a copy/repair is still running. */

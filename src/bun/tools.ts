@@ -39,6 +39,8 @@ import { IS_WIN, TOOLS_DIR, DATA_DIR, ensureDir } from './paths';
 import { JsonStore, isObj, num, str, safeUnlink } from './store';
 import { extractZip } from './zip';
 import { runProcess, findOnPath, chunks } from './proc';
+import { recordIncident } from './incidents';
+import { AppError } from './errors';
 
 type Channel = 'stable' | 'nightly';
 const HOUR = 3_600_000;
@@ -441,10 +443,9 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
   if (rec && !haveManaged) {
     vanished[name] = (vanished[name] ?? 0) + 1;
     if (vanished[name]! > 3 && !opts.force) {
-      setStatus(name, 'error', {
-        error: `Something on this PC (usually antivirus) keeps deleting ${spec.label.split(' (')[0]}. ` +
-          `Allow the folder ${TOOLS_DIR} in your antivirus, then click “Check for updates now”.`,
-      });
+      const error = `Something on this PC (usually antivirus) keeps deleting ${spec.label.split(' (')[0]}. ` +
+        `Allow the folder ${TOOLS_DIR} in your antivirus, then click “Check now”.`;
+      setStatus(name, 'error', { error, incident: recordIncident('T', new AppError('tools-not-ready', error, undefined, 'tool-vanished'), { tool: name }) });
       return 'failed';
     }
   }
@@ -478,7 +479,12 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
     console.error(`[tools] ${name}: ${msg}`);
     // A failed UPDATE of a working tool is not user-facing breakage.
     if (working) setStatus(name, 'ready', before);
-    else setStatus(name, 'error', { error: friendlyNetError(msg) });
+    else {
+      const shown = friendlyNetError(msg);
+      const offline = shown !== msg;
+      const incident = recordIncident('T', new AppError(offline ? 'network' : 'internal', shown, msg), { tool: name });
+      setStatus(name, 'error', { error: shown, incident });
+    }
     return 'failed';
   }
 }

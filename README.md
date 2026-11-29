@@ -53,4 +53,23 @@ when a `v*` tag is pushed.
 Data files are written atomically with a `.bak` copy; a damaged file is
 recovered automatically and the broken copy kept as `*.corrupt-<time>`.
 
+## When something goes wrong
+
+Every problem shows a short code like **`D22-7KQ4`** that can be read out over
+the phone:
+- **`D22`** says what happened (here: a download failed because the video is
+  age-restricted).
+- **`7KQ4`** finds the full details in the log.
+
+The user can also copy, save or send a full problem report from
+**Settings → Something not working?**. See [docs/ERROR_CODES.md](docs/ERROR_CODES.md)
+for the code list and how to read a report.
+
+Optional, set as repository secrets for release builds (never commit them):
+
+| Secret | Effect |
+| --- | --- |
+| `USB_MUSIC_SUPPORT_EMAIL` | Adds "Email the developer". It opens the user's mail app addressed to you. |
+| `USB_MUSIC_REPORT_KEY` | A free [Web3Forms](https://web3forms.com) access key for that address. The report is then sent in one click, after a consent step. |
+
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design decisions.

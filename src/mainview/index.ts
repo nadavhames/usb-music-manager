@@ -23,6 +23,7 @@ const state = {
   resultsArePlaylist: false,
   playlistUrl: '',
   searchErrorCode: '',
+  searchIncident: '',
   previewRetried: false,
   searching: false,
   searchError: '',
@@ -44,7 +45,7 @@ const state = {
   healthExpanded: false,
   /** Drive id for which Repair concluded formatting is the only option. */
   needsFormatFor: '',
-  repairResult: null as null | { text: string; ok: boolean; at: number },
+  repairResult: null as null | { text: string; ok: boolean; at: number; incident?: string },
   backupFilter: '',
 };
 
@@ -184,12 +185,56 @@ function toast(msg: string, type: 'info' | 'error' = 'info'): void {
 
 function errMsg(e: unknown): string { return e instanceof Error ? e.message : String(e); }
 
+/**
+ * A problem code someone can read out over the phone ("D22-7KQ4").
+ * Clicking it copies the full problem report for that code.
+ */
+function codeChip(code?: string): string {
+  return code ? `<button class="code-chip" data-report-code="${esc(code)}" title="Click to copy a problem report you can paste into a message">Code ${esc(code)}</button>` : '';
+}
+/** Error toast with its problem code (toasts can't be clicked, so the code is text). */
+function toastProblem(msg: string, code?: string): void {
+  toast(code ? `${msg} (code ${code})` : msg, 'error');
+}
+/**
+ * One-click: post the report from this (browser) view to the developer's
+ * Web3Forms address — their free plan only accepts browser-side sending.
+ * Anything going wrong falls back to opening the user's email program.
+ */
+async function emailReport(code?: string): Promise<void> {
+  const fallback = () => req().openReportEmail({ code })
+    .then(r => toast(r.success ? 'Your email program opened — paste the report (Ctrl+V) and press Send.' : (r.error ?? 'Could not open email'), r.success ? 'info' : 'error'));
+  try {
+    const p = await req().getEmailReport({ code });
+    if (!p.formKey) { await fallback(); return; }
+    const res = await fetch('https://api.web3forms.com/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ access_key: p.formKey, subject: p.subject, from_name: 'USB Music Manager', message: p.report }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const j = await res.json().catch(() => ({})) as { success?: boolean };
+    if (res.ok && j.success) toast('Report sent — thank you!');
+    else await fallback();
+  } catch {
+    await fallback();
+  }
+}
+
+function copyReport(code?: string): void {
+  void req().copyProblemReport({ code })
+    .then(r => toast(r.success ? 'Problem report copied — paste it into an email or message to whoever helps you with this app.' : (r.error ?? 'Could not copy the report'), r.success ? 'info' : 'error'))
+    .catch(e => toast(errMsg(e), 'error'));
+}
+
 /** Non-blocking confirm. window.confirm() freezes the whole UI thread. */
-function confirmDialog(title: string, body: string, okLabel = 'Delete'): Promise<boolean> {
+function confirmDialog(title: string, body: string, okLabel = 'Delete', tone: 'danger' | 'primary' = 'danger'): Promise<boolean> {
   const dlg = el<HTMLDialogElement>('confirm-dialog');
   el('confirm-title').textContent = title;
   el('confirm-body').textContent = body;
   el('confirm-ok').textContent = okLabel;
+  // Red only for actions that remove something; blue for safe ones.
+  el('confirm-ok').className = `btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}`;
   return new Promise(resolve => {
     dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true });
     dlg.returnValue = '';
@@ -515,7 +560,7 @@ function renderHealth(): void {
     if (r) {
       box.hidden = false;
       box.className = `notice health ${r.ok ? 'ok' : 'bad'}`;
-      box.innerHTML = `<div class="health-row"><span class="health-text">${esc(r.text)}</span><button class="link-btn" data-action="dismiss-repair">dismiss</button></div>`;
+      box.innerHTML = `<div class="health-row"><span class="health-text">${esc(r.text)} ${r.ok ? '' : codeChip(r.incident)}</span><button class="link-btn" data-action="dismiss-repair">dismiss</button></div>`;
     } else if (u.healthRunning) {
       box.hidden = false;
       box.className = 'notice health';
@@ -553,7 +598,7 @@ function renderHealth(): void {
       ${h && !unreadable ? `<button class="link-btn" data-action="health-details">${state.healthExpanded ? 'hide details' : 'details'}</button>` : ''}
     </div>
     ${u.healthRunning ? '<div class="hint"><span class="spinner"></span>Checking again…</div>' : ''}
-    ${r ? `<div class="hint">${esc(r.text)}</div>` : ''}
+    ${r ? `<div class="hint">${esc(r.text)} ${r.ok ? '' : codeChip(r.incident)}</div>` : ''}
     ${details.length ? `<ul class="health-list">${details.join('')}</ul>` : ''}`;
 }
 
@@ -563,7 +608,7 @@ function startRepair(): void {
   const body = needsAdmin
     ? 'The app will run Windows’ own disk repair (chkdsk) on this USB, then clean up leftovers and replace damaged songs. Windows will ask for permission — choose “Yes”. Keep the USB plugged in. Note: fixing the file system can lose parts of files that are already damaged; anything Windows saves is recovered as “Recovered song …”, and damaged songs from your History are downloaded again.'
     : 'The app will remove leftover temporary files, recover song fragments and re-download damaged songs. Your good songs are not touched.';
-  void confirmDialog('Repair this USB?', body, 'Repair').then(okd => {
+  void confirmDialog('Repair this USB?', body, 'Repair', 'primary').then(okd => {
     if (!okd) return;
     if (state.player.kind === 'usb') stopPlayer();
     state.repairResult = null;
@@ -573,15 +618,16 @@ function startRepair(): void {
 
 function onUsbOperationResult(op: UsbOperation, res: RepairResult): void {
   if (op === 'eject') {
-    toast(res.summary, res.success ? 'info' : 'error');
+    if (res.success) toast(res.summary); else toastProblem(res.summary, res.incident);
     return;
   }
-  state.repairResult = { text: res.summary, ok: res.success, at: Date.now() };
+  state.repairResult = { text: res.summary, ok: res.success, at: Date.now(), incident: res.incident };
   // Formatting is offered (never started by itself) only when Repair said it's the last option.
   state.needsFormatFor = op === 'repair' && res.needsFormat ? (state.usb.drive?.id ?? '') : '';
   renderHealth();
   if (res.cancelled) { toast(res.summary, 'info'); return; }
-  toast(res.success ? (op === 'repair' ? 'USB repaired' : 'USB formatted') : res.summary, res.success ? 'info' : 'error');
+  if (res.success) toast(op === 'repair' ? 'USB repaired' : 'USB formatted');
+  else toastProblem(res.summary, res.incident);
   if (op === 'format' && res.success && res.requeued) showView('queue');
 }
 
@@ -650,7 +696,7 @@ function playPreview(url: string, title: string, thumb: string, resumeAt = 0): v
         if (res.errorCode === 'cancelled') return;
         el('player-label').textContent = 'Preview unavailable';
         el('player-add-btn').hidden = res.errorCode !== 'tools-not-ready'; // don't offer to add a broken video
-        toast(res.error ?? 'Preview unavailable', 'error');
+        toastProblem(res.error ?? 'Preview unavailable', res.incident);
         return;
       }
       el('player-label').textContent = 'Preview';
@@ -711,6 +757,7 @@ function runSearch(query: string, count = 12): void {
   state.lastQuery = q;
   state.searchError = '';
   state.searchErrorCode = '';
+  state.searchIncident = '';
   state.playlistUrl = '';
   if (state.tools && !state.tools.canSearch) {
     // yt-dlp is still being installed: remember the query, run it when ready.
@@ -733,6 +780,7 @@ function runSearch(query: string, count = 12): void {
       state.playlistUrl = res.playlistUrl ?? '';
       state.searchError = res.error ?? '';
       state.searchErrorCode = res.errorCode ?? '';
+      state.searchIncident = res.incident ?? '';
       if (res.results.length && !res.isLink) {
         state.history = [q, ...state.history.filter(h => h !== q)].slice(0, 8);
         saveHistory();
@@ -815,7 +863,7 @@ function renderSearch(): void {
   if (state.searchError && !state.results.length) {
     summary.hidden = true;
     list.innerHTML = emptyState('⚠', state.searchError, searchHint(state.searchErrorCode),
-      `<button class="btn btn-ghost" data-action="retry-search">Try again</button>`);
+      `<button class="btn btn-ghost" data-action="retry-search">Try again</button>${state.searchIncident ? `<div>${codeChip(state.searchIncident)}</div>` : ''}`);
     return;
   }
   if (!state.results.length) {
@@ -959,6 +1007,7 @@ function queueRow(i: QueueItem): string {
       <div class="row-title" title="${esc(i.title)}">${esc(i.title)}</div>
       <div class="q-status ${cls}">${i.status === 'downloading' || i.status === 'copying' || i.status === 'converting' ? '<span class="spinner"></span>' : ''}<span class="q-text">${esc(statusText(i))}</span></div>
       ${bar}
+      ${i.status === 'error' && i.incident ? `<div class="q-code">${codeChip(i.incident)}</div>` : ''}
       ${i.status === 'error' && state.expanded.has(i.id) ? `<pre class="q-detail">${esc(state.detailCache.get(i.id) ?? 'Loading…')}</pre>` : ''}
     </div>
     <div class="row-actions">${actions.join('')}</div>
@@ -1130,7 +1179,7 @@ function renderToolsUi(): void {
   } else if (broken.length && !t.ready) {
     banner.hidden = false;
     banner.className = 'banner banner-warn';
-    el('setup-text').textContent = `Couldn’t set up the downloader: ${broken[0]!.error ?? 'unknown error'}`;
+    el('setup-text').textContent = `Couldn’t get ready: ${broken[0]!.error ?? 'unknown error'}${broken[0]!.incident ? ` (code ${broken[0]!.incident})` : ''}`;
     el('setup-progress').hidden = true;
     el('setup-retry-btn').hidden = false;
     if (spinner) spinner.hidden = true;
@@ -1144,7 +1193,7 @@ function renderToolsUi(): void {
   // One plain-language line; the per-tool details are behind "details".
   const busy = t.tools.find(x => x.status === 'installing' || x.status === 'updating');
   const lastCheck = Math.min(...t.tools.map(x => x.checkedAt ?? Date.now()));
-  el('tools-summary').textContent = broken.length ? `⚠ ${broken[0]!.error ?? 'Something needs attention'}`
+  el('tools-summary').textContent = broken.length ? `⚠ ${broken[0]!.error ?? 'Something needs attention'}${broken[0]!.incident ? ` (code ${broken[0]!.incident})` : ''}`
     : busy ? (busy.status === 'installing' ? `Setting up… ${busy.progress ?? 0}%` : 'Checking for updates…')
     : t.ready ? `✓ Ready and up to date (checked ${ago(lastCheck)})` : 'Getting ready…';
 
@@ -1238,7 +1287,7 @@ function bindEvents(): void {
           if (!okd) return;
           if (state.player.kind === 'usb' && state.player.key === rel) stopPlayer();
           (btn as HTMLButtonElement).disabled = true;
-          return api.deleteSong(rel, state.usb.drive?.id).then(r => { if (!r.success) toast(r.error ?? 'Delete failed', 'error'); });
+          return api.deleteSong(rel, state.usb.drive?.id).then(r => { if (!r.success) toastProblem(r.error ?? 'Delete failed', r.incident); });
         })
         .catch(err => toast(errMsg(err), 'error'));
     }
@@ -1279,7 +1328,7 @@ function bindEvents(): void {
         if (!okd) return;
         if (state.player.kind === 'usb' && state.selected.has(state.player.key)) stopPlayer();
         return req().deleteSongs({ relPaths: rels, driveId: state.usb.drive?.id }).then(r => {
-          if (r.error) toast(r.error, 'error');
+          if (r.error) toastProblem(r.error, (r as { incident?: string }).incident);
           else toast(`Deleted ${plural(r.deleted, 'song')}`);
           state.selecting = false;
           state.selected.clear();
@@ -1496,6 +1545,32 @@ function bindEvents(): void {
       .finally(() => { btn.disabled = false; });
   });
 
+  // Any problem code: click → copy the full report for it.
+  document.addEventListener('click', e => {
+    const chip = (e.target as HTMLElement).closest<HTMLElement>('[data-report-code]');
+    if (chip) { e.stopPropagation(); copyReport(chip.dataset['reportCode']); }
+  }, true);
+  el('copy-report-btn').addEventListener('click', () => copyReport());
+  el('email-report-btn').addEventListener('click', () => {
+    const oneClick = !!state.settings?.support?.oneClick;
+    void confirmDialog('Send a problem report to the developer?',
+      'It contains the problem codes, recent errors, the app’s log and the songs involved — not your Windows user name or any passwords.' +
+      (oneClick ? ' It is sent by email over the internet.' : ' Your email program opens with a message ready to send.'),
+      oneClick ? 'Send report' : 'Open email', 'primary')
+      .then(okd => { if (okd) void emailReport(); })
+      .catch(e => toast(errMsg(e), 'error'));
+  });
+  el('save-report-btn').addEventListener('click', () => {
+    void req().saveProblemReport({}).then(r => toast(r.path ? 'Report saved to your Desktop — attach it to an email.' : (r.error ?? 'Could not save the report'), r.path ? 'info' : 'error'));
+  });
+  el('github-report-btn').addEventListener('click', () => {
+    void confirmDialog('Report the problem on GitHub?',
+      'Your browser opens a new GitHub issue, already filled in. The full report is copied too — paste it into the box, then click “Submit new issue”. ' +
+      'You need a free GitHub account. What you post there is PUBLIC: it includes song names (your Windows user name is removed).', 'Open GitHub', 'primary')
+      .then(okd => okd ? req().reportOnGithub({}).then(r => { if (!r.success) toast(r.error ?? 'Could not open the browser', 'error'); }) : undefined)
+      .catch(e => toast(errMsg(e), 'error'));
+  });
+
   // ── Banners ──
   el('update-install-btn').addEventListener('click', () => {
     const btn = el<HTMLButtonElement>('update-install-btn');
@@ -1540,6 +1615,7 @@ function boot(): void {
 
   const loadSettings = (attempt = 0): void => { void api.getSettings().then(s => {
     state.settings = s;
+    el('email-report-btn').hidden = !s.support?.email;
     state.theme = s.theme;
     applyTheme();
     el('app-version').textContent = s.appVersion;

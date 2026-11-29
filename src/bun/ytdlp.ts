@@ -16,7 +16,7 @@ import type { YoutubeSearchResult } from '../shared/types';
 import { CACHE_DIR, STAGING_DIR, WORK_DIR, ensureDir } from './paths';
 import { acquireTools, type ToolPaths } from './tools';
 import { runProcess, lastMeaningfulLine } from './proc';
-import { AppError, type ErrorCode } from './errors';
+import { AppError, type ErrorCode, type ErrorReason } from './errors';
 
 /** Flags shared by every invocation. */
 function baseArgs(t: ToolPaths): string[] {
@@ -56,26 +56,26 @@ export function assertSafeUrl(url: string): string {
 // Error classification
 // --------------------------------------------------------------------------
 
-const RULES: [RegExp, ErrorCode, string][] = [
-  [/confirm your age|age-restricted|inappropriate for some users/i, 'video', 'Age-restricted video — YouTube requires sign-in for this one.'],
-  [/not a bot|Sign in to confirm/i, 'network', 'YouTube is temporarily blocking downloads from this network. It will retry later.'],
-  [/Private video/i, 'video', 'This video is private.'],
-  [/Video unavailable|This video is not available|has been removed|account associated .* terminated/i, 'video', 'This video is no longer available on YouTube.'],
-  [/members-only|Join this channel/i, 'video', 'Members-only video — cannot be downloaded.'],
-  [/live event|is live|Premieres in/i, 'video', 'Live streams and premieres can’t be downloaded until they finish.'],
-  [/copyright|blocked it in your country|not available in your country/i, 'video', 'This video is blocked in your country.'],
+const RULES: [RegExp, ErrorCode, string, ErrorReason?][] = [
+  [/confirm your age|age-restricted|inappropriate for some users/i, 'video', 'Age-restricted video — YouTube requires sign-in for this one.', 'age'],
+  [/not a bot|Sign in to confirm/i, 'network', 'YouTube is temporarily blocking downloads from this network. It will retry later.', 'bot-check'],
+  [/Private video/i, 'video', 'This video is private.', 'private'],
+  [/Video unavailable|This video is not available|has been removed|account associated .* terminated/i, 'video', 'This video is no longer available on YouTube.', 'removed'],
+  [/members-only|Join this channel/i, 'video', 'Members-only video — cannot be downloaded.', 'members'],
+  [/live event|is live|Premieres in/i, 'video', 'Live streams and premieres can’t be downloaded until they finish.', 'live'],
+  [/copyright|blocked it in your country|not available in your country/i, 'video', 'This video is blocked in your country.', 'geo'],
   [/getaddrinfo|Failed to resolve|Temporary failure in name resolution|Unable to connect|Network is unreachable|timed out|Connection reset|No route to host|HTTP Error 5\d\d/i, 'network', 'Network problem — check your internet connection.'],
-  [/Requested format is not available/i, 'video', 'YouTube offers no playable audio for this video right now.'],
-  [/Unsupported URL/i, 'video', 'That link isn’t a YouTube video or playlist.'],
+  [/Requested format is not available/i, 'video', 'YouTube offers no playable audio for this video right now.', 'no-audio'],
+  [/Unsupported URL/i, 'video', 'That link isn’t a YouTube video or playlist.', 'unsupported-url'],
   [/ffmpeg not found|ffprobe and ffmpeg not found/i, 'tools-not-ready', 'The MP3 converter is still being set up — it will retry automatically.'],
-  [/No space left|ENOSPC|disk full/i, 'internal', 'Your computer’s disk is full — free some space and retry.'],
+  [/No space left|ENOSPC|disk full/i, 'internal', 'Your computer’s disk is full — free some space and retry.', 'pc-disk-full'],
 ];
 
 /** Turn yt-dlp's stderr into an AppError with a plain-language message. */
 export function classifyFailure(rawStderr: string, fallback = 'Download failed.'): AppError {
   // Our own progress/print markers are not errors.
   const stderr = rawStderr.split(/\r?\n/).filter(l => !/^UMM(PROG|FILE)/.test(l)).join('\n');
-  for (const [re, code, msg] of RULES) if (re.test(stderr)) return new AppError(code, msg, stderr);
+  for (const [re, code, msg, reason] of RULES) if (re.test(stderr)) return new AppError(code, msg, stderr, reason);
   const line = lastMeaningfulLine(stderr).replace(/^ERROR:\s*/i, '').replace(/^\[[^\]]+\]\s*[\w-]+:\s*/, '');
   return new AppError('video', line || fallback, stderr);
 }
@@ -412,7 +412,7 @@ async function runDownload(opts: DownloadOptions, source: string[]): Promise<str
     if (res.killed) {
       // Our idle timeout fired: nothing arrived for a long time (connection dropped, PC slept).
       cleanupItemFiles(id);
-      throw new AppError('network', 'The download stalled — waiting for the internet connection.', res.stderrTail);
+      throw new AppError('network', 'The download stalled — waiting for the internet connection.', res.stderrTail, 'stalled');
     }
     if (res.code !== 0) { cleanupItemFiles(id); throw classifyFailure(res.stderrTail); }
     const mp3 = (finalPath.toLowerCase().endsWith('.mp3') ? finalPath : null) ?? findStagedFile(id);

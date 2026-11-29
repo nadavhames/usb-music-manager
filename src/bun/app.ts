@@ -11,13 +11,14 @@
  * a user-facing `error`/`summary` built with `userMessage()` (see errors.ts).
  */
 
-import { BrowserWindow, BrowserView, Updater, Utils } from 'electrobun/bun';
+import { BrowserWindow, BrowserView, Updater, Utils, BuildConfig } from 'electrobun/bun';
 import { extname, join } from 'path';
-import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import type { AppRPC, QueueItem, QueueStatus, RepairResult, ToolsStatus, UsbOperation } from '../shared/types';
 
 import { flushAllStores, type JsonStore } from './store';
 import { AppError, isCode, userMessage } from './errors';
+import { recordIncident, buildReport, setReportSources, type Area } from './incidents';
 import { settings, backup, getBackupList, removeFromBackup, findBackup, exportHistoryTo, importHistoryFrom } from './data';
 import { LOG_DIR, flushLog } from './log';
 import { fastDetection } from './usb';
@@ -35,7 +36,12 @@ import {
 import { legacySanitize } from './health';
 
 const ok = { success: true } as const;
-const fail = (e: unknown, context: string) => ({ success: false, error: userMessage(e, context) });
+/** A failure the user will see: plain message + phone-friendly problem code (see incidents.ts). */
+function problem(area: Area, e: unknown, context: string, data: Record<string, string | number | undefined> = {}) {
+  const error = userMessage(e, context);
+  return { error, incident: recordIncident(area, e, { action: context, ...data }, error) };
+}
+const fail = (e: unknown, context: string, area: Area = 'A') => ({ success: false, ...problem(area, e, context) });
 
 // --------------------------------------------------------------------------
 // USB controller
@@ -82,9 +88,16 @@ let usbOpRunning: UsbOperation | null = null;
 function startUsbOperation(op: UsbOperation, run: () => Promise<RepairResult>): { started: boolean; error?: string } {
   if (usbOpRunning) return { started: false, error: 'Another USB operation is already running.' };
   usbOpRunning = op;
+  const area: Area = op === 'eject' ? 'U' : op === 'repair' ? 'R' : 'F';
   void run()
-    .catch(e => ({ success: false, summary: userMessage(e, op) }))
+    .catch((e): RepairResult => { const p = problem(area, e, op); return { success: false, summary: p.error, incident: p.incident }; })
     .then(result => {
+      if (!result.success && !result.cancelled && !result.incident) {
+        // Repair/format report failure as a result, not a throw: classify it for the code.
+        const kind = result.needsFormat ? 'usb-unreadable' : /unplugged|removed/i.test(result.summary) ? 'usb-absent' : 'usb-io';
+        const u = usb.status(false);
+        result.incident = recordIncident(area, new AppError(kind, result.summary), { action: op, fs: u.drive?.fsType, phase: u.phase }, result.summary);
+      }
       send(s => s.usbOperationResult({ op, result }));
       if (op === 'repair' || op === 'format') send(s => s.backupChanged({}));
     })
@@ -177,6 +190,19 @@ const fileServer = Bun.serve({
 
 let appVersion = 'dev';
 
+/** Build-time support contact (see electrobun.config.ts → runtime). */
+const runtimeCfg = (BuildConfig.getSync().runtime ?? {}) as Record<string, unknown>;
+const SUPPORT_EMAIL = typeof runtimeCfg['supportEmail'] === 'string' && /@/.test(runtimeCfg['supportEmail']) ? runtimeCfg['supportEmail'] : '';
+const REPORT_FORM_KEY = typeof runtimeCfg['reportFormKey'] === 'string' ? runtimeCfg['reportFormKey'] : '';
+
+function reportSubject(report: string, code?: string): string {
+  const first = report.match(/^\[([A-Z0-9-]+)\][^\n]*\n\s+shown: ([^\n]*)/m);
+  return `USB Music problem ${first?.[1] ?? code ?? ''}: ${first?.[2] ?? 'report'}`.slice(0, 140);
+}
+
+/** Where "Report on GitHub" opens a pre-filled new issue (this app's repository). */
+const ISSUES_URL = 'https://github.com/nadavhames/usb-music-manager/issues/new';
+
 const appRpc = BrowserView.defineRPC<AppRPC>({
   // yt-dlp search/preview can take a while on slow machines/connections.
   maxRequestTime: 120_000,
@@ -189,16 +215,16 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
       async checkUsbHealth() { await usb.recheck(); return fullUsbStatus(); },
       ejectUsb: ({ driveId }) => startUsbOperation('eject', async () => {
         try { await usb.eject(driveId); return { success: true, summary: 'USB ejected — safe to unplug.' }; }
-        catch (e) { return { success: false, summary: userMessage(e, 'eject') }; }
+        catch (e) { const p = problem('U', e, 'eject'); return { success: false, summary: p.error, incident: p.incident }; }
       }),
       repairUsb: ({ driveId }) => startUsbOperation('repair', () => usb.repair(driveId)),
       formatUsb: ({ driveId }) => startUsbOperation('format', () => usb.format(driveId)),
       async deleteSong({ relPath, driveId }) {
-        try { await usb.deleteSong(relPath, driveId); return ok; } catch (e) { return fail(e, 'delete song'); }
+        try { await usb.deleteSong(relPath, driveId); return ok; } catch (e) { return fail(e, 'delete song', 'U'); }
       },
       async deleteSongs({ relPaths, driveId }) {
         try { return { deleted: await usb.deleteSongs(relPaths, driveId) }; }
-        catch (e) { return { deleted: 0, error: userMessage(e, 'delete songs') }; }
+        catch (e) { return { deleted: 0, ...problem('U', e, 'delete songs', { count: relPaths.length }) }; }
       },
       openUsbFolder() {
         const p = usb.readyPath();
@@ -211,14 +237,20 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
         try { return await searchYoutube(query, count); }
         catch (e) {
           if (isCode(e, 'tools-not-ready')) void runToolMaintenance();
-          return { results: [], isLink: false, isPlaylist: false, error: userMessage(e, 'search'), errorCode: e instanceof AppError ? e.code : 'internal' };
+          const transient = isCode(e, 'tools-not-ready') || isCode(e, 'cancelled');
+          const p = transient ? { error: userMessage(e, 'search'), incident: undefined } : problem('S', e, 'search', { query: query.slice(0, 120) });
+          return { results: [], isLink: false, isPlaylist: false, ...p, errorCode: e instanceof AppError ? e.code : 'internal' };
         }
       },
       async getYoutubePreviewUrl({ youtubeUrl }) {
         try {
           await getPreview(youtubeUrl);
           return { path: `preview/${previewKey(youtubeUrl)}` };
-        } catch (e) { return { error: userMessage(e, 'preview'), errorCode: e instanceof AppError ? e.code : 'internal' }; }
+        } catch (e) {
+          const transient = isCode(e, 'tools-not-ready') || isCode(e, 'cancelled');
+          const p = transient ? { error: userMessage(e, 'preview'), incident: undefined } : problem('P', e, 'preview', { url: youtubeUrl });
+          return { ...p, errorCode: e instanceof AppError ? e.code : 'internal' };
+        }
       },
 
       // ── Queue ──
@@ -259,7 +291,7 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
           exportHistoryTo(path);
           Utils.showItemInFolder(path);
           return { path };
-        } catch (e) { return { error: userMessage(e, 'export History') }; }
+        } catch (e) { return problem('H', e, 'export History'); }
       },
       async importHistory() {
         try {
@@ -274,7 +306,8 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
           send(s => s.backupChanged({}));
           return { added };
         } catch (e) {
-          return { added: 0, error: e instanceof SyntaxError ? 'That file isn’t a History export.' : userMessage(e, 'import History') };
+          if (e instanceof SyntaxError) return { added: 0, error: 'That file isn’t a History export.' };
+          return { added: 0, ...problem('H', e, 'import History') };
         }
       },
 
@@ -287,6 +320,7 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
         recoveredFiles: ([settings, backup] as JsonStore<unknown>[])
           .filter(s => s.recoveredFrom === 'backup')
           .map(s => s.file),
+        support: { email: !!SUPPORT_EMAIL, oneClick: !!(SUPPORT_EMAIL && REPORT_FORM_KEY) },
       }),
       setTheme: ({ theme }) => { settings.update(s => { s.theme = theme; }); return {}; },
       getToolsStatus: () => getToolsStatus(),
@@ -297,7 +331,52 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
           const res = await Updater.checkForUpdate();
           if (res?.updateAvailable) send(s => s.updateAvailable({ version: res.version || 'new version' }));
           return { available: !!res?.updateAvailable, version: res?.version };
-        } catch (e) { return { available: false, error: userMessage(e, 'app update check') }; }
+        } catch (e) { return { available: false, ...problem('A', e, 'app update check') }; }
+      },
+      copyProblemReport({ code }) {
+        try { Utils.clipboardWriteText(buildReport(code)); return ok; }
+        catch (e) { return fail(e, 'copy problem report'); }
+      },
+      saveProblemReport({ code }) {
+        try {
+          const home = process.env['USERPROFILE'] ?? process.env['HOME'] ?? '.';
+          const dir = existsSync(join(home, 'Desktop')) ? join(home, 'Desktop') : home;
+          const path = join(dir, `USB Music problem report${code ? ' ' + code : ''}.txt`);
+          writeFileSync(path, buildReport(code), 'utf-8');
+          Utils.showItemInFolder(path);
+          return { path };
+        } catch (e) { return problem('A', e, 'save problem report'); }
+      },
+      reportOnGithub({ code }) {
+        try {
+          const report = buildReport(code);
+          Utils.clipboardWriteText(report);
+          // GitHub limits link length, so the link carries a summary and the
+          // full report is pasted from the clipboard.
+          const summary = report.split('\n--- Log')[0]!.slice(0, 3500);
+          const first = summary.match(/^\[([A-Z0-9-]+)\][^\n]*\n\s+shown: ([^\n]*)/m);
+          const title = `[${first?.[1] ?? code ?? 'problem'}] ${first?.[2] ?? 'Problem report'}`.slice(0, 120);
+          const body = `<!-- Paste the full report (already copied to your clipboard) below this line, then click "Submit new issue". -->\n\n\n<details><summary>Summary</summary>\n\n\`\`\`\n${summary}\n\`\`\`\n</details>\n`;
+          const url = `${ISSUES_URL}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+          return { success: Utils.openExternal(url) };
+        } catch (e) { return fail(e, 'report on GitHub'); }
+      },
+      getEmailReport({ code }) {
+        const report = buildReport(code);
+        return { subject: reportSubject(report, code), report, formKey: REPORT_FORM_KEY || undefined };
+      },
+      openReportEmail({ code }) {
+        if (!SUPPORT_EMAIL) return { success: false, error: 'No support email was set up for this copy of the app.' };
+        try {
+          const report = buildReport(code);
+          Utils.clipboardWriteText(report);
+          // mailto links are short on Windows (~2,000 chars): a summary goes in
+          // the body; the full report is pasted from the clipboard.
+          const summary = report.split('\n--- Recent problems')[0]!.slice(0, 900);
+          const body = `Please describe what you were doing:\n\n\n--- Paste the full report below (it is already copied — press Ctrl+V) ---\n\n\n${summary}`;
+          const url = `mailto:${encodeURIComponent(SUPPORT_EMAIL)}?subject=${encodeURIComponent(reportSubject(report, code))}&body=${encodeURIComponent(body)}`;
+          return { success: Utils.openExternal(url) };
+        } catch (e) { return fail(e, 'email problem report'); }
       },
       openLogsFolder() {
         flushLog();
@@ -320,7 +399,7 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
             await Updater.applyUpdate();
           }
           return ok;
-        } catch (e) { return fail(e, 'app update'); }
+        } catch (e) { return fail(e, 'app update', 'A'); }
       },
       closeNow() {
         forceClose = true;
@@ -359,6 +438,13 @@ function send(fn: (s: WebviewSend) => void): void {
 // --------------------------------------------------------------------------
 // Wiring (after the window exists)
 // --------------------------------------------------------------------------
+
+setReportSources({
+  appVersion: () => appVersion,
+  tools: () => getToolsStatus(),
+  usb: () => usb.status(false),
+  queue: () => getQueue(),
+});
 
 initQueue({
   usb,
