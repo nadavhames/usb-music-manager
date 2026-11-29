@@ -59,8 +59,17 @@ framework:
 The app and every process it starts (yt-dlp and its ffmpeg/node children)
 run at **Above Normal**. It is deliberately not High or Realtime: on a slow PC
 those starve Windows' own input, audio and USB-storage threads and make
-everything less smooth. Windows doesn't inherit Above Normal, so it's applied
-to each child, and to grandchildren every few seconds (`proc.ts`).
+everything less smooth. Windows doesn't inherit a priority set on a process,
+so it comes from the Job Object, which applies it to the whole tree
+(`winapi.ts`); per-process boosting is the fallback.
+
+They are also opted out of **power throttling** (EcoQoS). On a laptop on
+battery, Windows 10 runs the work of apps that aren't in front on the
+slowest, most power-efficient CPU settings — exactly when the user minimises
+the window while songs download and copy. Microsoft documents
+`SetProcessInformation(ProcessPowerThrottling)` for opting a process out;
+the app does it for itself and for yt-dlp, ffmpeg and node (once each — it
+isn't covered by the job).
 
 ## State machines (all explicit, all logged)
 
@@ -328,6 +337,33 @@ point-and-click user would.
   not thousands of reads. Repair always re-reads everything.
 - **Small bundles.** Both bundles are minified, and everything else is plain
   DOM with one stylesheet.
+
+### Low-resource tuning, checked against the sources
+
+| Change | Why (source) |
+| --- | --- |
+| Progress bars animate `transform: scaleX()` instead of `width` | Only `transform`/`opacity` animate on the compositor without layout or paint (web.dev, "Stick to compositor-only properties") |
+| Transitions name their properties instead of `all` | `all` also transitions layout properties when they change |
+| Search results and Downloads rows use `content-visibility: auto` | The browser skips rendering rows that are off screen (web.dev, "content-visibility") |
+| Thumbnails load YouTube's 120×90 image, with a fixed size | They're shown at 64×36. That's about ¼ of the pixels to download and decode, and no reflow when they arrive |
+| Hidden window: no per-tick DOM updates, one render when shown again | MDN, Page Visibility API |
+| No WebView2 command-line flags; GPU left on | Microsoft's WebView2 performance guidance: flags are for testing, and the GPU path is the fast path |
+| Power-throttling opt-out for the app and its tools | Microsoft, "SetProcessInformation" / "Quality of Service" (see Process priority) |
+
+Looked at and deliberately **not** changed:
+- **Bun `smol` mode.** Bun documents it as reducing memory "at the cost of
+  performance" (more frequent GC). The main process is small. CPU time goes
+  to yt-dlp and USB writes, so trading CPU for a few MB is the wrong way
+  round here.
+- **MP3 quality `-V 0` (~245 kbps).** Hydrogenaudio lists `-V 0` to `-V 3` as
+  normally transparent. `-V 2` (~190 kbps) would make files about 20%
+  smaller, but it changes what the user gets, so it stays a product
+  decision rather than a performance tweak.
+- **yt-dlp `--http-chunk-size`, `-N`, `--throttled-rate`.** yt-dlp's
+  YouTube extractor already downloads in chunks, and `-N` only affects
+  fragmented (DASH/HLS) formats, not the plain https audio formats used here.
+  `--throttled-rate` would re-extract needlessly on a genuinely slow
+  connection; stalls are already handled by the idle watchdog.
 
 ## UI/UX — gaps found and how they were fixed
 

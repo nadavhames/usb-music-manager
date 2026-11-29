@@ -5,8 +5,8 @@
  *  - Drive enumeration / free space / volume info (replaces spawning wmic).
  *  - USB bus detection (IOCTL_STORAGE_QUERY_PROPERTY) so USB sticks and SSDs
  *    that report themselves as "fixed disks" are still found.
- *  - Process priority (SetPriorityClass) for the app and its yt-dlp/ffmpeg
- *    children.
+ *  - Process priority (SetPriorityClass) and power-throttling opt-out
+ *    (SetProcessInformation) for the app and its yt-dlp/ffmpeg children.
  */
 
 import { IS_WIN } from './paths';
@@ -24,6 +24,7 @@ export interface Kernel32 {
   CloseHandle(h: number): number;
   OpenProcess(access: number, inherit: number, pid: number): number | null;
   SetPriorityClass(h: number, cls: number): number;
+  SetProcessInformation(h: number, infoClass: number, info: Uint8Array, len: number): number;
   CreateJobObjectW(attrs: null, name: null): number | null;
   SetInformationJobObject(job: number, infoClass: number, info: Uint8Array, len: number): number;
   AssignProcessToJobObject(job: number, proc: number): number;
@@ -51,6 +52,7 @@ export async function kernel32(): Promise<Kernel32 | null> {
       CloseHandle:           { args: [T.ptr], returns: T.i32 },
       OpenProcess:           { args: [T.u32, T.i32, T.u32], returns: T.ptr },
       SetPriorityClass:      { args: [T.ptr, T.u32], returns: T.i32 },
+      SetProcessInformation: { args: [T.ptr, T.i32, T.ptr, T.u32], returns: T.i32 },
       CreateJobObjectW:      { args: [T.ptr, T.ptr], returns: T.ptr },
       SetInformationJobObject: { args: [T.ptr, T.i32, T.ptr, T.u32], returns: T.i32 },
       AssignProcessToJobObject: { args: [T.ptr, T.ptr], returns: T.i32 },
@@ -206,12 +208,38 @@ export function adoptChild(pid: number): boolean {
   try { return lib.AssignProcessToJobObject(j, h!) !== 0; } finally { lib.CloseHandle(h!); }
 }
 
-/** Children do NOT inherit ABOVE_NORMAL on Windows, so set it per process. */
-export function boostPid(pid: number): void {
+// Power throttling ("EcoQoS"): on a laptop on battery, Windows 10 1709+ runs
+// the work of apps that aren't in the foreground on the most power-efficient
+// (slowest) CPU settings — e.g. downloads/conversions while the window is
+// minimised. Microsoft documents opting a process out for exactly this case
+// ("SetProcessInformation", ProcessPowerThrottling): ControlMask =
+// EXECUTION_SPEED, StateMask = 0 → always HighQoS. Only the EXECUTION_SPEED
+// bit is set; the timer-resolution bit is Windows 11 only.
+const ProcessPowerThrottling = 4;
+const PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
+const PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+const POWER_THROTTLING_OFF = (() => {
+  const b = new Uint8Array(12); // { ULONG Version; ULONG ControlMask; ULONG StateMask; }
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, PROCESS_POWER_THROTTLING_CURRENT_VERSION, true);
+  dv.setUint32(4, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, true);
+  dv.setUint32(8, 0, true);
+  return b;
+})();
+
+/**
+ * Make one process run at full speed: power throttling off and — unless the
+ * job already does it — Above Normal priority (children do NOT inherit a
+ * priority set with SetPriorityClass).
+ */
+export function boostPid(pid: number, setPriority = true): void {
   if (!lib) return;
   const h = lib.OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
   if (isBadHandle(h)) return;
-  try { lib.SetPriorityClass(h!, ABOVE_NORMAL_PRIORITY_CLASS); } finally { lib.CloseHandle(h!); }
+  try {
+    if (setPriority) lib.SetPriorityClass(h!, ABOVE_NORMAL_PRIORITY_CLASS);
+    lib.SetProcessInformation(h!, ProcessPowerThrottling, POWER_THROTTLING_OFF, POWER_THROTTLING_OFF.length);
+  } finally { lib.CloseHandle(h!); }
 }
 
 /** All descendant PIDs of `root` (yt-dlp → ffmpeg / node). */

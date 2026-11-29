@@ -54,11 +54,16 @@ export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<
 
   const boostTimers: ReturnType<typeof setInterval>[] = [];
   if (IS_WIN) {
-    // Normally the job does everything: dies with us, Above Normal for the
-    // whole process tree. Fallback if the job couldn't be used.
-    if (!adoptChild(proc.pid) && opts.boost !== false) {
-      boostPid(proc.pid);
-      boostTimers.push(setInterval(() => { for (const p of descendantPids(proc.pid)) boostPid(p); }, 3000));
+    // The job makes the whole tree die with us and run Above Normal. The
+    // power-throttling opt-out is per process and not covered by the job, so
+    // yt-dlp and the ffmpeg/node it starts are each opted out (once) — plus
+    // priority too if the job couldn't be used.
+    const inJob = adoptChild(proc.pid);
+    if (opts.boost !== false) {
+      const done = new Set<number>();
+      const touch = (p: number) => { if (!done.has(p)) { done.add(p); boostPid(p, !inJob); } };
+      touch(proc.pid);
+      boostTimers.push(setInterval(() => { for (const p of descendantPids(proc.pid)) touch(p); }, 3000));
     }
   }
 
