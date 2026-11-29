@@ -89,16 +89,16 @@ const rpc = Electroview.defineRPC<AppRPC>({
         if (state.backupLoaded) loadBackup();
       },
       updateAvailable({ version }) {
-        el('update-banner-text').textContent = `Version ${version} is available.`;
-        el('update-banner').hidden = false;
+        setText(el('update-banner-text'), `Version ${version} is available.`);
+        setHidden(el('update-banner'), false);
       },
       notify({ msg, level }) { toast(msg, level); },
       usbOperationResult({ op, result }) { onUsbOperationResult(op, result); },
       closePending({ reason }) {
-        el('close-text').textContent = reason === 'copy'
+        setText(el('close-text'), reason === 'copy'
           ? 'Finishing the song being copied to your USB — the app will close by itself in a moment.'
-          : `The USB ${reason === 'repair' ? 'repair' : 'format'} is still running — the app will close when it finishes.`;
-        el('close-banner').hidden = false;
+          : `The USB ${reason === 'repair' ? 'repair' : 'format'} is still running — the app will close when it finishes.`);
+        setHidden(el('close-banner'), false);
       },
     },
   },
@@ -176,8 +176,8 @@ function plural(n: number, word: string): string { return `${n} ${word}${n === 1
 
 function toast(msg: string, type: 'info' | 'error' = 'info'): void {
   const t = document.createElement('div');
-  t.className = `toast ${type === 'error' ? 'error' : ''}`;
-  t.textContent = msg;
+  setClass(t, `toast ${type === 'error' ? 'error' : ''}`);
+  setText(t, msg);
   el('toasts').appendChild(t);
   requestAnimationFrame(() => t.classList.add('show'));
   setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 250); }, type === 'error' ? 6000 : 3000);
@@ -241,17 +241,96 @@ function copyReport(code?: string): void {
 /** Non-blocking confirm. window.confirm() freezes the whole UI thread. */
 function confirmDialog(title: string, body: string, okLabel = 'Delete', tone: 'danger' | 'primary' = 'danger'): Promise<boolean> {
   const dlg = el<HTMLDialogElement>('confirm-dialog');
-  el('confirm-title').textContent = title;
-  el('confirm-body').textContent = body;
-  el('confirm-ok').textContent = okLabel;
+  setText(el('confirm-title'), title);
+  setText(el('confirm-body'), body);
+  setText(el('confirm-ok'), okLabel);
   // Red only for actions that remove something; blue for safe ones.
-  el('confirm-ok').className = `btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}`;
+  setClass(el('confirm-ok'), `btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}`);
   return new Promise(resolve => {
     dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true });
     dlg.returnValue = '';
     dlg.showModal();
   });
 }
+
+// ============================================================
+// Minimal redraws
+//
+// Every state change ends in a render function, batched to one per animation
+// frame. Those functions never touch the DOM unless the result differs from
+// what is already there:
+//  - setText / setHidden / setClass / setHtml skip writes of the same value
+//    (a same-value write still invalidates style/layout in the browser);
+//  - lists are keyed: only rows whose HTML changed are replaced, new rows are
+//    inserted, gone rows removed — the rest are not touched (and a replaced
+//    row keeps its already-decoded thumbnail).
+// The result is the same set of DOM writes a signals/fine-grained framework
+// would make, without a framework: the only extra cost is building a few
+// small strings for the parts that may have changed.
+// ============================================================
+
+const htmlCache = new WeakMap<Element, string>();
+function setHtml(node: Element, html: string): void {
+  if (htmlCache.get(node) === html) return;
+  node.innerHTML = html;
+  htmlCache.set(node, html);
+}
+function setText(node: Element, text: string): void { if (node.textContent !== text) node.textContent = text; }
+function setHidden(node: HTMLElement, hidden: boolean): void { if (node.hidden !== hidden) node.hidden = hidden; }
+function setClass(node: Element, cls: string): void { if (node.className !== cls) node.className = cls; }
+function setDisabled(node: Element, disabled: boolean): void { const b = node as HTMLButtonElement; if (b.disabled !== disabled) b.disabled = disabled; }
+function setAttr(node: Element, name: string, value: string): void { if (node.getAttribute(name) !== value) node.setAttribute(name, value); }
+
+const rowHtml = new WeakMap<Element, string>();
+const parser = document.createElement('template');
+function fromHtml(html: string): HTMLElement {
+  parser.innerHTML = html;
+  const node = parser.content.firstElementChild as HTMLElement;
+  parser.content.replaceChildren();
+  return node;
+}
+
+/** Replace a row with fresh HTML, keeping focus and the decoded thumbnail. */
+function replaceRow(old: HTMLElement, html: string, key: string): HTMLElement {
+  const fresh = fromHtml(html);
+  fresh.dataset['k'] = key;
+  rowHtml.set(fresh, html);
+  const oldImg = old.querySelector<HTMLImageElement>('img.row-thumb');
+  const newImg = fresh.querySelector<HTMLImageElement>('img.row-thumb');
+  if (oldImg && newImg && oldImg.getAttribute('src') === newImg.getAttribute('src')) newImg.replaceWith(oldImg);
+  const focused = old.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset['action'] : undefined;
+  old.replaceWith(fresh);
+  if (focused) fresh.querySelector<HTMLElement>(`[data-action="${focused}"]`)?.focus();
+  return fresh;
+}
+
+/** Make `host`'s children match `rows` (by key), touching only what changed. */
+function reconcile(host: HTMLElement, rows: { key: string; html: string }[]): void {
+  htmlCache.delete(host); // its content is now managed row by row
+  const wanted = new Set<string>();
+  for (const r of rows) wanted.add(r.key);
+  // Drop rows that are gone *first*, so rows that stay are already in place
+  // (scrolling by one row must not move the other 30).
+  const existing = new Map<string, HTMLElement>();
+  for (const c of Array.from(host.children) as HTMLElement[]) {
+    const k = c.dataset['k'];
+    if (k !== undefined && wanted.has(k) && !existing.has(k)) existing.set(k, c); else c.remove();
+  }
+  let i = 0;
+  for (const { key, html } of rows) {
+    let node = existing.get(key);
+    if (node) existing.delete(key);
+    if (!node) { node = fromHtml(html); node.dataset['k'] = key; rowHtml.set(node, html); }
+    else if (rowHtml.get(node) !== html) node = replaceRow(node, html, key);
+    const at = host.children[i];
+    if (at !== node) host.insertBefore(node, at ?? null);
+    i++;
+  }
+  for (const n of existing.values()) n.remove();
+}
+
+/** After patching a row in place, record what it now matches. */
+function rowPatched(row: Element, html: string): void { rowHtml.set(row, html); }
 
 /** Coalesce renders to one per animation frame. */
 const pending = new Set<() => void>();
@@ -281,7 +360,8 @@ class VirtualList<T> {
   private last = -1;
   private readonly rowH: number;
 
-  constructor(private readonly host: HTMLElement, private readonly renderRow: (item: T, index: number) => string) {
+  constructor(private readonly host: HTMLElement, private readonly renderRow: (item: T, index: number) => string,
+    private readonly keyOf: (item: T) => string) {
     this.rowH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--row-h')) || 53;
     let pending = false;
     host.addEventListener('scroll', () => {
@@ -296,11 +376,13 @@ class VirtualList<T> {
     this.items = items;
     if (!this.spacer || !this.host.contains(this.spacer)) {
       this.host.innerHTML = '<div class="vlist-spacer"><div class="vlist-window"></div></div>';
+      htmlCache.delete(this.host);
       this.spacer = this.host.firstElementChild as HTMLElement;
       this.win = this.spacer.firstElementChild as HTMLElement;
     }
     if (!keepScroll) this.host.scrollTop = 0;
-    this.spacer.style.height = `${items.length * this.rowH}px`;
+    const h = `${items.length * this.rowH}px`;
+    if (this.spacer.style.height !== h) this.spacer.style.height = h;
     this.paint(true);
   }
 
@@ -318,10 +400,13 @@ class VirtualList<T> {
     const last = Math.min(this.items.length, Math.ceil((top + height) / this.rowH) + 10);
     if (!force && first === this.first && last === this.last) return;
     this.first = first; this.last = last;
-    this.win.style.transform = `translateY(${first * this.rowH}px)`;
-    let html = '';
-    for (let i = first; i < last; i++) html += this.renderRow(this.items[i]!, i);
-    this.win.innerHTML = html;
+    const t = `translateY(${first * this.rowH}px)`;
+    if (this.win.style.transform !== t) this.win.style.transform = t;
+    // Scrolling by a row adds one row and drops one; a refresh (selection,
+    // "playing") replaces only the rows that changed.
+    const rows: { key: string; html: string }[] = [];
+    for (let i = first; i < last; i++) rows.push({ key: this.keyOf(this.items[i]!), html: this.renderRow(this.items[i]!, i) });
+    reconcile(this.win, rows);
   }
 }
 
@@ -380,42 +465,46 @@ function renderUsbPanel(): void {
   const ind = el('usb-indicator');
   const unhealthy = u.phase === 'unreadable' || (isReady(u) && (u.health?.state === 'damaged' || !!u.drive?.readOnly));
   const writing = u.activity === 'copy' || u.activity === 'delete' || u.phase === 'repairing' || u.phase === 'formatting';
-  ind.className = `usb-indicator ${unhealthy ? 'warn' : writing ? 'busy' : isAttached(u) ? 'connected' : 'disconnected'}`;
+  setClass(ind, `usb-indicator ${unhealthy ? 'warn' : writing ? 'busy' : isAttached(u) ? 'connected' : 'disconnected'}`);
 
   if (u.phase === 'ejecting') {
-    el('usb-name').textContent = 'Ejecting…';
-    el('usb-sub').textContent = u.maintenanceStep ?? 'Please wait';
+    setText(el('usb-name'), 'Ejecting…');
+    setText(el('usb-sub'), u.maintenanceStep ?? 'Please wait');
   } else if (u.phase === 'repairing' || u.phase === 'formatting') {
-    el('usb-name').textContent = u.phase === 'repairing' ? 'Repairing USB…' : 'Formatting USB…';
-    el('usb-sub').textContent = 'Don’t unplug it';
+    setText(el('usb-name'), u.phase === 'repairing' ? 'Repairing USB…' : 'Formatting USB…');
+    setText(el('usb-sub'), 'Don’t unplug it');
   } else if (u.phase === 'unreadable' && u.drive) {
-    el('usb-name').textContent = u.drive.label || 'USB drive';
-    el('usb-sub').textContent = '⚠ Needs repair';
+    setText(el('usb-name'), u.drive.label || 'USB drive');
+    setText(el('usb-sub'), '⚠ Needs repair');
   } else if (isReady(u) && u.drive) {
-    el('usb-name').textContent = u.drive.label || `USB (${u.drive.path.replace(/\\$/, '')})`;
-    el('usb-sub').textContent = u.drive.readOnly ? '🔒 Write-protected — check the lock switch' : `${formatBytes(u.drive.freeBytes)} free`;
+    setText(el('usb-name'), u.drive.label || `USB (${u.drive.path.replace(/\\$/, '')})`);
+    setText(el('usb-sub'), u.drive.readOnly ? '🔒 Write-protected — check the lock switch' : `${formatBytes(u.drive.freeBytes)} free`);
   } else if (u.ejectedLabel) {
-    el('usb-name').textContent = '✓ Safe to remove';
-    el('usb-sub').textContent = `You can unplug ${u.ejectedLabel} now.`;
+    setText(el('usb-name'), '✓ Safe to remove');
+    setText(el('usb-sub'), `You can unplug ${u.ejectedLabel} now.`);
   } else {
-    el('usb-name').textContent = 'No USB plugged in';
-    el('usb-sub').textContent = 'Plug in a USB stick';
+    setText(el('usb-name'), 'No USB plugged in');
+    setText(el('usb-sub'), 'Plug in a USB stick');
   }
 
-  el('usb-busy').hidden = !writing;
-  el('usb-busy').textContent = u.phase === 'repairing' ? '⚠ Repairing — don’t unplug'
-    : u.phase === 'formatting' ? '⚠ Formatting — don’t unplug' : '⚠ Copying — don’t unplug';
-  el('eject-btn').hidden = !(u.phase === 'ready' || u.phase === 'unreadable');
+  setHidden(el('usb-busy'), !writing);
+  setText(el('usb-busy'), u.phase === 'repairing' ? '⚠ Repairing — don’t unplug'
+    : u.phase === 'formatting' ? '⚠ Formatting — don’t unplug' : '⚠ Copying — don’t unplug');
+  setHidden(el('eject-btn'), !(u.phase === 'ready' || u.phase === 'unreadable'));
 
   const sel = el<HTMLSelectElement>('drive-select');
-  sel.hidden = u.drives.length < 2;
+  setHidden(sel, u.drives.length < 2);
   // With several sticks the picker shows the name — don't repeat it above.
   const pickerShowsIt = u.drives.length >= 2 && isReady(u) && !u.drive?.readOnly;
-  document.querySelector<HTMLElement>('.usb-row')!.hidden = pickerShowsIt;
-  sel.disabled = inMaintenance(u);
+  setHidden(document.querySelector<HTMLElement>('.usb-row')!, pickerShowsIt);
+  setDisabled(sel, inMaintenance(u));
   if (u.drives.length >= 2) {
-    sel.innerHTML = u.drives.map(d =>
-      `<option value="${esc(d.id)}" ${d.id === u.drive?.id ? 'selected' : ''}>${esc(d.label || d.path)} — ${formatBytes(d.freeBytes)} free</option>`).join('');
+    // Rewritten only when a drive or its free space changes (rewriting it
+    // every poll would also close the list while the user has it open).
+    setHtml(sel, u.drives.map(d =>
+      `<option value="${esc(d.id)}">${esc(d.label || d.path)} — ${formatBytes(d.freeBytes)} free</option>`).join(''));
+    const want = u.drive?.id ?? '';
+    if (want && sel.value !== want) sel.value = want;
   }
 }
 
@@ -426,50 +515,51 @@ function renderLibrary(): void {
   // Space card
   const card = el('space-card');
   if (isReady(u) && u.drive && u.drive.totalBytes) {
-    card.hidden = false;
+    setHidden(card, false);
     const used = ((u.drive.totalBytes - u.drive.freeBytes) / u.drive.totalBytes) * 100;
-    el('space-bar').style.width = `${used.toFixed(1)}%`;
+    const w = `${used.toFixed(1)}%`;
+    if (el('space-bar').style.width !== w) el('space-bar').style.width = w;
     el('space-bar').classList.toggle('full', !!u.isFull);
-    el('space-free').textContent = `${formatBytes(u.drive.freeBytes)} free of ${formatBytes(u.drive.totalBytes)}`;
-    el('space-fits').textContent = u.isFull ? 'Full' : `room for ~${u.estimatedSongsFit ?? 0} more`;
+    setText(el('space-free'), `${formatBytes(u.drive.freeBytes)} free of ${formatBytes(u.drive.totalBytes)}`);
+    setText(el('space-fits'), u.isFull ? 'Full' : `room for ~${u.estimatedSongsFit ?? 0} more`);
   } else {
-    card.hidden = true;
+    setHidden(card, true);
   }
 
-  el('library-filter').hidden = !(isReady(u) && state.songs.length > 8);
-  el('library-menu').hidden = !isReady(u) || state.selecting;
-  document.querySelectorAll<HTMLElement>('#library-menu [data-sort]').forEach(b => b.setAttribute('aria-checked', String(b.dataset['sort'] === state.librarySort)));
+  setHidden(el('library-filter'), !(isReady(u) && state.songs.length > 8));
+  setHidden(el('library-menu'), !isReady(u) || state.selecting);
+  document.querySelectorAll<HTMLElement>('#library-menu [data-sort]').forEach(b => setAttr(b, 'aria-checked', String(b.dataset['sort'] === state.librarySort)));
   if (state.selecting && !isReady(u)) { state.selecting = false; state.selected.clear(); }
   const summary = el('library-summary');
   renderHealth();
 
   if (!isAttached(u)) {
-    summary.hidden = true;
+    setHidden(summary, true);
     state.renderedSongsKey = '';
     libraryList.detach();
-    list.innerHTML = emptyState('🔌', u.ejectedLabel ? 'USB safely removed' : 'Plug in your USB stick',
-      'Songs you add are downloaded right away and copied to the USB automatically when it’s plugged in.', findMusicBtn);
+    setHtml(list, emptyState('🔌', u.ejectedLabel ? 'USB safely removed' : 'Plug in your USB stick',
+      'Songs you add are downloaded right away and copied to the USB automatically when it’s plugged in.', findMusicBtn));
     return;
   }
   if (!isReady(u)) { // unreadable or under maintenance: the health notice explains
-    summary.hidden = true;
+    setHidden(summary, true);
     state.renderedSongsKey = '';
     libraryList.detach();
-    list.innerHTML = '';
+    setHtml(list, '');
     return;
   }
   if (u.activity === 'scan' && !state.songs.length) {
-    summary.hidden = true;
+    setHidden(summary, true);
     state.renderedSongsKey = '';
     libraryList.detach();
-    list.innerHTML = `<div class="loading-state"><div class="spinner"></div>Reading your USB…</div>`;
+    setHtml(list, `<div class="loading-state"><div class="spinner"></div>Reading your USB…</div>`);
     return;
   }
   if (!state.songs.length) {
-    summary.hidden = true;
+    setHidden(summary, true);
     state.renderedSongsKey = '';
     libraryList.detach();
-    list.innerHTML = emptyState('🎵', 'No music on this USB yet', 'Find songs and they’ll be put on it automatically.', findMusicBtn);
+    setHtml(list, emptyState('🎵', 'No music on this USB yet', 'Find songs and they’ll be put on it automatically.', findMusicBtn));
     return;
   }
 
@@ -477,14 +567,14 @@ function renderLibrary(): void {
   const key = `${u.songsVersion}|${filter}|${state.librarySort}|${state.selecting}`;
   const songs = filter ? state.songs.filter(s => s.relPath.toLowerCase().includes(filter)) : state.songs;
   const total = state.songs.reduce((n, s) => n + s.size, 0);
-  summary.hidden = state.selecting;
-  summary.innerHTML = `<span>${plural(state.songs.length, 'song')} · ${formatBytes(total)}${filter ? ` · showing ${songs.length}` : ''}</span>`;
+  setHidden(summary, state.selecting);
+  setHtml(summary, `<span>${plural(state.songs.length, 'song')} · ${formatBytes(total)}${filter ? ` · showing ${songs.length}` : ''}</span>`);
   renderSelectBar();
 
   if (key === state.renderedSongsKey) { libraryList.refresh(); return; }
   state.renderedSongsKey = key;
 
-  if (!songs.length) { libraryList.detach(); list.innerHTML = emptyState('🔎', 'No songs match your filter'); state.libraryOrder = []; return; }
+  if (!songs.length) { libraryList.detach(); setHtml(list, emptyState('🔎', 'No songs match your filter')); state.libraryOrder = []; return; }
   const cmp: Record<typeof state.librarySort, (a: Song, b: Song) => number> = {
     name: (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }),
     newest: (a, b) => b.mtimeMs - a.mtimeMs,
@@ -511,16 +601,16 @@ function libraryRow(s: Song): string {
     <div class="row-actions">${actions}</div></div>`;
 }
 
-const libraryList = new VirtualList<Song>(el('song-list'), libraryRow);
+const libraryList = new VirtualList<Song>(el('song-list'), libraryRow, s => s.relPath);
 
 function renderSelectBar(): void {
   const bar = el('select-bar');
-  bar.hidden = !state.selecting;
+  setHidden(bar, !state.selecting);
   if (!state.selecting) return;
   const n = state.selected.size;
   const bytes = state.songs.filter(s => state.selected.has(s.relPath)).reduce((t, s) => t + s.size, 0);
-  el('select-count').textContent = n ? `${plural(n, 'song')} selected · frees ${formatBytes(bytes)}` : 'Tap songs to select them';
-  el<HTMLButtonElement>('delete-selected-btn').disabled = n === 0;
+  setText(el('select-count'), n ? `${plural(n, 'song')} selected · frees ${formatBytes(bytes)}` : 'Tap songs to select them');
+  setDisabled(el<HTMLButtonElement>('delete-selected-btn'), n === 0);
 }
 
 function markPlaying(): void {
@@ -537,14 +627,14 @@ function renderHealth(): void {
   const h = u.health;
   const r = state.repairResult && Date.now() - state.repairResult.at < 120_000 ? state.repairResult : null;
 
-  if (!isAttached(u)) { box.hidden = true; return; }
+  if (!isAttached(u)) { setHidden(box, true); return; }
 
   if (u.phase === 'repairing' || u.phase === 'formatting' || u.phase === 'ejecting') {
-    box.hidden = false;
-    box.className = 'notice health';
+    setHidden(box, false);
+    setClass(box, 'notice health');
     const what = u.phase === 'repairing' ? 'Repairing your USB…' : u.phase === 'formatting' ? 'Formatting your USB…' : 'Ejecting…';
-    box.innerHTML = `<div class="health-row"><span class="spinner"></span><span class="health-text"><b>${what}</b> ${esc(u.maintenanceStep ?? '')}</span></div>
-      <div class="hint">Keep the USB plugged in. This can take a few minutes on large sticks.</div>`;
+    setHtml(box, `<div class="health-row"><span class="spinner"></span><span class="health-text"><b>${what}</b> ${esc(u.maintenanceStep ?? '')}</span></div>
+      <div class="hint">Keep the USB plugged in. This can take a few minutes on large sticks.</div>`);
     return;
   }
 
@@ -552,38 +642,38 @@ function renderHealth(): void {
   const needs = unreadable || h?.state === 'damaged' || h?.state === 'warn' || state.needsFormatFor === u.drive?.id;
 
   if (!needs && isReady(u) && u.drive?.readOnly) {
-    box.hidden = false;
-    box.className = 'notice health warn';
-    box.innerHTML = `<div class="health-row"><span class="health-text"><b>🔒 This USB is locked (write-protected)</b><br>
-      Songs can’t be copied to it. Slide the small lock switch on the side of the stick, then unplug it and plug it back in.</span></div>`;
+    setHidden(box, false);
+    setClass(box, 'notice health warn');
+    setHtml(box, `<div class="health-row"><span class="health-text"><b>🔒 This USB is locked (write-protected)</b><br>
+      Songs can’t be copied to it. Slide the small lock switch on the side of the stick, then unplug it and plug it back in.</span></div>`);
     return;
   }
   if (!needs && isReady(u) && u.isFull) {
     const waiting = state.queue.filter(i => i.status === 'waiting-usb').length;
-    box.hidden = false;
-    box.className = 'notice health warn';
-    box.innerHTML = `<div class="health-row"><span class="health-text"><b>Your USB is full</b><br>
+    setHidden(box, false);
+    setClass(box, 'notice health warn');
+    setHtml(box, `<div class="health-row"><span class="health-text"><b>Your USB is full</b><br>
       ${waiting ? `${plural(waiting, 'song')} ${waiting === 1 ? 'is' : 'are'} waiting to be copied. ` : ''}Delete songs you don’t need to make room.</span>
-      <button class="btn btn-primary btn-sm" data-action="free-space">Free up space…</button></div>`;
+      <button class="btn btn-primary btn-sm" data-action="free-space">Free up space…</button></div>`);
     return;
   }
   if (!needs) {
     if (r) {
-      box.hidden = false;
-      box.className = `notice health ${r.ok ? 'ok' : 'bad'}`;
-      box.innerHTML = `<div class="health-row"><span class="health-text">${esc(r.text)} ${r.ok ? '' : codeChip(r.incident)}</span><button class="link-btn" data-action="dismiss-repair">dismiss</button></div>`;
+      setHidden(box, false);
+      setClass(box, `notice health ${r.ok ? 'ok' : 'bad'}`);
+      setHtml(box, `<div class="health-row"><span class="health-text">${esc(r.text)} ${r.ok ? '' : codeChip(r.incident)}</span><button class="link-btn" data-action="dismiss-repair">dismiss</button></div>`);
     } else if (u.healthRunning) {
-      box.hidden = false;
-      box.className = 'notice health';
-      box.innerHTML = `<div class="health-row"><span class="spinner"></span><span class="health-text">Checking this USB for problems…</span></div>`;
+      setHidden(box, false);
+      setClass(box, 'notice health');
+      setHtml(box, `<div class="health-row"><span class="spinner"></span><span class="health-text">Checking this USB for problems…</span></div>`);
     } else {
-      box.hidden = true;
+      setHidden(box, true);
     }
     return;
   }
 
-  box.hidden = false;
-  box.className = `notice health ${unreadable || h?.state === 'damaged' ? 'bad' : ''}`;
+  setHidden(box, false);
+  setClass(box, `notice health ${unreadable || h?.state === 'damaged' ? 'bad' : ''}`);
   const title = unreadable ? '⚠ Windows can’t read this USB'
     : h?.state === 'damaged' ? '⚠ This USB has problems' : 'This USB needs a tidy-up';
   const text = unreadable
@@ -601,7 +691,7 @@ function renderHealth(): void {
   const formatBtn = state.needsFormatFor && state.needsFormatFor === u.drive?.id
     ? `<button class="btn btn-ghost btn-sm" data-action="format">Format &amp; restore songs…</button>` : '';
 
-  box.innerHTML = `
+  setHtml(box, `
     <div class="health-row">
       <span class="health-text"><b>${title}</b><br>${text}</span>
       <button class="btn btn-primary btn-sm" data-action="repair">🛠 Repair USB</button>
@@ -610,7 +700,7 @@ function renderHealth(): void {
     </div>
     ${u.healthRunning ? '<div class="hint"><span class="spinner"></span>Checking again…</div>' : ''}
     ${r ? `<div class="hint">${esc(r.text)} ${r.ok ? '' : codeChip(r.incident)}</div>` : ''}
-    ${details.length ? `<ul class="health-list">${details.join('')}</ul>` : ''}`;
+    ${details.length ? `<ul class="health-list">${details.join('')}</ul>` : ''}`);
 }
 
 function startRepair(): void {
@@ -705,23 +795,23 @@ function playPreview(url: string, title: string, thumb: string, resumeAt = 0): v
       const src = res.path ? serverUrl(res.path) : null;
       if (!src) {
         if (res.errorCode === 'cancelled') return;
-        el('player-label').textContent = 'Preview unavailable';
-        el('player-add-btn').hidden = res.errorCode !== 'tools-not-ready'; // don't offer to add a broken video
+        setText(el('player-label'), 'Preview unavailable');
+        setHidden(el('player-add-btn'), res.errorCode !== 'tools-not-ready'); // don't offer to add a broken video
         toastProblem(res.error ?? 'Preview unavailable', res.incident);
         return;
       }
-      el('player-label').textContent = 'Preview';
+      setText(el('player-label'), 'Preview');
       player().src = src;
       if (resumeAt) player().currentTime = resumeAt;
       player().play().catch(() => { /* user can press play */ });
     })
-    .catch(e => { if (seq === previewSeq) { el('player-label').textContent = 'Preview failed'; toast(errMsg(e), 'error'); } });
+    .catch(e => { if (seq === previewSeq) { setText(el('player-label'), 'Preview failed'); toast(errMsg(e), 'error'); } });
 }
 
 function showPlayer(label: string, title: string): void {
-  el('player-bar').hidden = false;
-  el('player-label').textContent = label;
-  el('player-title').textContent = title;
+  setHidden(el('player-bar'), false);
+  setText(el('player-label'), label);
+  setText(el('player-title'), title);
   updatePlayerAddButton();
 }
 
@@ -729,18 +819,18 @@ function showPlayer(label: string, title: string): void {
 function updatePlayerAddButton(): void {
   const btn = el<HTMLButtonElement>('player-add-btn');
   const p = state.player;
-  if (p.kind !== 'preview') { btn.hidden = true; return; }
-  btn.hidden = false;
+  if (p.kind !== 'preview') { setHidden(btn, true); return; }
+  setHidden(btn, false);
   const st = resultState({ id: '', url: p.key, title: p.title, thumbnail: p.thumb, duration: '', channelName: '' });
-  btn.disabled = st !== 'none';
-  btn.textContent = st === 'queued' ? '✓ Added' : st === 'on-usb' ? '✓ On your USB' : '⬇ Add to USB';
+  setDisabled(btn, st !== 'none');
+  setText(btn, st === 'queued' ? '✓ Added' : st === 'on-usb' ? '✓ On your USB' : '⬇ Add to USB');
 }
 
 function stopPlayer(): void {
   releasePlayer();
   previewSeq++;
   state.player = { kind: null, key: '', title: '', thumb: '' };
-  el('player-bar').hidden = true;
+  setHidden(el('player-bar'), true);
   markPlaying();
   updatePreviewButtons();
 }
@@ -807,15 +897,39 @@ function runSearch(query: string, count = 12): void {
 
 function renderSearchHistory(): void {
   const wrap = el('search-history');
-  wrap.hidden = !state.history.length;
-  el('search-history-chips').innerHTML = state.history
-    .map(q => `<button class="history-chip" data-action="history" data-q="${esc(q)}" title="${esc(q)}">${esc(q)}</button>`).join('');
+  setHidden(wrap, !state.history.length);
+  setHtml(el('search-history-chips'), state.history
+    .map(q => `<button class="history-chip" data-action="history" data-q="${esc(q)}" title="${esc(q)}">${esc(q)}</button>`).join(''));
+}
+
+/**
+ * Lookups used for every result row on every queue/USB update. Rebuilt only
+ * when the underlying list is replaced, so a refresh costs O(rows), not
+ * O(rows × queue × songs).
+ */
+let queuedKeys: { from: QueueItem[]; keys: Set<string> } | null = null;
+let historyByKey: { from: BackupSong[]; map: Map<string, BackupSong> } | null = null;
+function activeQueueKeys(): Set<string> {
+  // Progress ticks mutate items in place but only between active stages,
+  // so the set stays valid until the queue array itself is replaced.
+  if (queuedKeys?.from !== state.queue) {
+    queuedKeys = { from: state.queue, keys: new Set(state.queue.filter(i => !['error', 'cancelled', 'complete'].includes(i.status)).map(i => videoKey(i.youtubeUrl))) };
+  }
+  return queuedKeys.keys;
+}
+function historyFor(key: string): BackupSong | undefined {
+  if (historyByKey?.from !== state.backup) {
+    const map = new Map<string, BackupSong>();
+    for (const b of state.backup) { const k = videoKey(b.youtubeUrl); if (!map.has(k)) map.set(k, b); }
+    historyByKey = { from: state.backup, map };
+  }
+  return historyByKey.map.get(key);
 }
 
 function resultState(r: YoutubeSearchResult): 'queued' | 'on-usb' | 'none' {
   const key = videoKey(r.url);
-  if (state.queue.some(i => videoKey(i.youtubeUrl) === key && !['error', 'cancelled', 'complete'].includes(i.status))) return 'queued';
-  const b = state.backup.find(x => videoKey(x.youtubeUrl) === key);
+  if (activeQueueKeys().has(key)) return 'queued';
+  const b = historyFor(key);
   if (b && isOnUsb(b)) return 'on-usb';
   return 'none';
 }
@@ -834,11 +948,17 @@ function previewButton(r: YoutubeSearchResult): string {
 }
 
 /** Keep each row's Preview/Stop label in sync with the player. */
-function updatePreviewButtons(): void {
+function updatePreviewButtons(): void { refreshSearchRows(); }
+
+/** Re-render only the result rows whose Preview/Add state actually changed. */
+function refreshSearchRows(): void {
+  if (!state.results.length) return;
   document.querySelectorAll<HTMLElement>('#search-results .row[data-idx]').forEach(row => {
-    const r = state.results[Number(row.dataset['idx'])];
-    const b = row.querySelector('.preview-slot');
-    if (r && b) b.outerHTML = previewButton(r);
+    const idx = Number(row.dataset['idx']);
+    const r = state.results[idx];
+    if (!r) return;
+    const html = searchRow(r, idx);
+    if (rowHtml.get(row) !== html) replaceRow(row, html, row.dataset['k'] ?? '');
   });
 }
 
@@ -855,39 +975,46 @@ function renderSearch(): void {
   renderSearchHistory();
   const list = el('search-results');
   const summary = el('search-summary');
-  el<HTMLButtonElement>('search-btn').disabled = false;
+  setDisabled(el<HTMLButtonElement>('search-btn'), false);
 
   if (state.searching) {
-    summary.hidden = true;
+    setHidden(summary, true);
     const ytdlp = state.tools?.tools.find(t => t.name === 'ytdlp');
     if (state.pendingQuery && ytdlp?.status === 'error') {
-      list.innerHTML = emptyState('⚠', 'The downloader couldn’t be set up yet', `${ytdlp.error ?? ''} Your search will run as soon as it’s ready.`,
-        `<button class="btn btn-ghost" data-action="retry-setup">Try again now</button>`);
+      setHtml(list, emptyState('⚠', 'The downloader couldn’t be set up yet', `${ytdlp.error ?? ''} Your search will run as soon as it’s ready.`,
+        `<button class="btn btn-ghost" data-action="retry-setup">Try again now</button>`));
       return;
     }
     const msg = state.pendingQuery
       ? 'Setting up the downloader (first run only) — your search will run automatically…'
       : `Searching for “${esc(state.lastQuery)}”…`;
-    list.innerHTML = `<div class="loading-state" role="status"><div class="spinner"></div>${msg}</div>`;
+    setHtml(list, `<div class="loading-state" role="status"><div class="spinner"></div>${msg}</div>`);
     return;
   }
   if (state.searchError && !state.results.length) {
-    summary.hidden = true;
-    list.innerHTML = emptyState('⚠', state.searchError, searchHint(state.searchErrorCode),
-      `<button class="btn btn-ghost" data-action="retry-search">Try again</button>${state.searchIncident ? `<div>${codeChip(state.searchIncident)}</div>` : ''}`);
+    setHidden(summary, true);
+    setHtml(list, emptyState('⚠', state.searchError, searchHint(state.searchErrorCode),
+      `<button class="btn btn-ghost" data-action="retry-search">Try again</button>${state.searchIncident ? `<div>${codeChip(state.searchIncident)}</div>` : ''}`));
     return;
   }
   if (!state.results.length) {
-    summary.hidden = true;
-    list.innerHTML = state.lastQuery
+    setHidden(summary, true);
+    setHtml(list, state.lastQuery
       ? emptyState('🤷', `Nothing found for “${state.lastQuery}”`, 'Try different words.')
-      : emptyState('🎧', 'Find a song to put on your USB', 'Type a song or artist above — or paste a YouTube link or playlist.');
+      : emptyState('🎧', 'Find a song to put on your USB', 'Type a song or artist above — or paste a YouTube link or playlist.'));
     return;
   }
 
   renderSearchSummary();
-  list.innerHTML = state.results.map((r, i) => `
-    <div class="row" data-idx="${i}">
+  const rows = state.results.map((r, i) => ({ key: `${i}|${r.url}`, html: searchRow(r, i) }));
+  if (!state.resultsFromLink && state.results.length >= state.searchCount && state.searchCount < 48) {
+    rows.push({ key: 'more', html: `<div class="more-results"><button class="btn btn-ghost" data-action="more-results">More results</button></div>` });
+  }
+  reconcile(list, rows);
+}
+
+function searchRow(r: YoutubeSearchResult, i: number): string {
+  return `<div class="row" data-idx="${i}">
       ${thumbImg(r.thumbnail)}
       <div class="row-body">
         <div class="row-title" title="${esc(r.title)}">${esc(r.title)}</div>
@@ -897,8 +1024,7 @@ function renderSearch(): void {
         ${previewButton(r)}
         <span class="add-slot">${addButton(r)}</span>
       </div>
-    </div>`).join('') + (!state.resultsFromLink && state.results.length >= state.searchCount && state.searchCount < 48
-    ? `<div class="more-results"><button class="btn btn-ghost" data-action="more-results">More results</button></div>` : '');
+    </div>`;
 }
 
 /** Playlist bar: "Add N to USB" (only songs not already added) or "Show whole playlist". */
@@ -908,33 +1034,24 @@ function renderSearchSummary(): void {
   const showPl = el('show-playlist-btn');
   const fresh = state.results.filter(r => resultState(r) === 'none').length;
   if (state.resultsArePlaylist && state.results.length > 1) {
-    summary.hidden = false;
-    showPl.hidden = true;
-    el('search-summary-text').textContent = `${plural(state.results.length, 'video')} in this playlist`;
-    btn.hidden = false;
-    btn.disabled = fresh === 0;
-    btn.textContent = fresh === 0 ? '✓ All added' : `⬇ Add ${fresh === state.results.length ? 'all' : fresh} to USB`;
+    setHidden(summary, false);
+    setHidden(showPl, true);
+    setText(el('search-summary-text'), `${plural(state.results.length, 'video')} in this playlist`);
+    setHidden(btn, false);
+    setDisabled(btn, fresh === 0);
+    setText(btn, fresh === 0 ? '✓ All added' : `⬇ Add ${fresh === state.results.length ? 'all' : fresh} to USB`);
   } else if (state.playlistUrl) {
-    summary.hidden = false;
-    el('search-summary-text').textContent = 'This video is part of a playlist.';
-    btn.hidden = true;
-    showPl.hidden = false;
+    setHidden(summary, false);
+    setText(el('search-summary-text'), 'This video is part of a playlist.');
+    setHidden(btn, true);
+    setHidden(showPl, false);
   } else {
-    summary.hidden = true;
+    setHidden(summary, true);
   }
 }
 
 function updateResultButtons(): void {
-  document.querySelectorAll<HTMLElement>('#search-results .row[data-idx]').forEach(row => {
-    const r = state.results[Number(row.dataset['idx'])];
-    const slot = row.querySelector('.add-slot');
-    if (!r || !slot) return;
-    const html = addButton(r);
-    if (slot.innerHTML === html) return; // unchanged: keep keyboard focus where it is
-    const hadFocus = slot.contains(document.activeElement);
-    slot.innerHTML = html;
-    if (hadFocus) slot.querySelector<HTMLButtonElement>('button')?.focus();
-  });
+  refreshSearchRows();
   if (state.results.length) renderSearchSummary();
   updatePlayerAddButton();
 }
@@ -966,11 +1083,11 @@ function onQueueChanged(): void {
 function updateBadges(): void {
   const active = state.queue.filter(i => ACTIVE.includes(i.status)).length;
   const b = el('queue-badge');
-  b.textContent = String(active);
-  b.hidden = active === 0;
+  setText(b, String(active));
+  setHidden(b, active === 0);
   const errs = state.queue.filter(i => i.status === 'error').length;
   b.classList.toggle('badge-warn', errs > 0 && active === 0);
-  if (errs > 0 && active === 0) { b.textContent = '!'; b.hidden = false; }
+  if (errs > 0 && active === 0) { setText(b, '!'); setHidden(b, false); }
 }
 
 /** Why a downloaded song isn't being copied right now (null = it will be shortly). */
@@ -1012,7 +1129,7 @@ function queueRow(i: QueueItem): string {
   }
   if (i.status === 'error' && i.hasDetail) actions.unshift(`<button class="link-btn" data-action="details">${state.expanded.has(i.id) ? 'hide details' : 'details'}</button>`);
   const cls = i.status === 'waiting-usb' && i.error ? 'error' : i.status;
-  return `<div class="row" data-qid="${esc(i.id)}">
+  return `<div class="row" data-qid="${esc(i.id)}" data-status="${i.status}">
     ${thumbImg(i.thumbnail)}
     <div class="row-body">
       <div class="row-title" title="${esc(i.title)}">${esc(i.title)}</div>
@@ -1031,10 +1148,18 @@ function patchQueueRow(i: QueueItem): void {
   if (state.view !== 'queue' || document.visibilityState === 'hidden') return;
   const row = document.querySelector<HTMLElement>(`#queue-list .row[data-qid="${CSS.escape(i.id)}"]`);
   if (!row) return;
+  const html = queueRow(i);
+  // A new stage (downloading → converting → copying) changes the row's
+  // structure: replace just this row. Otherwise move the bar and the text.
+  if (row.dataset['status'] !== i.status) { replaceRow(row, html, i.id); return; }
   const bar = row.querySelector<HTMLElement>('.progress-bar');
-  if (bar) { bar.style.setProperty('--p', String(i.progress / 100)); bar.classList.toggle('indeterminate', i.status === 'converting'); }
+  if (bar) {
+    const p = String(i.progress / 100);
+    if (bar.style.getPropertyValue('--p') !== p) bar.style.setProperty('--p', p);
+  }
   const txt = row.querySelector('.q-text');
-  if (txt) txt.textContent = statusText(i);
+  if (txt) setText(txt, statusText(i));
+  rowPatched(row, html);
 }
 
 function renderQueue(): void {
@@ -1052,18 +1177,18 @@ function renderQueue(): void {
   if (dl) parts.push(`${dl} downloading`);
   if (pend) parts.push(`${pend} waiting`);
   if (waiting.length) parts.push(`${waiting.length} ready for USB`);
-  el('queue-summary').textContent = parts.join(' · ');
-  el('clear-finished-btn').hidden = finished.length === 0;
-  el('retry-all-btn').hidden = q.filter(i => i.status === 'error').length < 2;
+  setText(el('queue-summary'), parts.join(' · '));
+  setHidden(el('clear-finished-btn'), finished.length === 0);
+  setHidden(el('retry-all-btn'), q.filter(i => i.status === 'error').length < 2);
   // A rare action: only offer it when there's a long list to cancel.
-  el('cancel-all-btn').hidden = q.filter(i => i.status === 'pending' || i.status === 'waiting-usb').length < 5;
+  setHidden(el('cancel-all-btn'), q.filter(i => i.status === 'pending' || i.status === 'waiting-usb').length < 5);
 
   const notice = el('queue-notice');
   const waitReason = waiting.length ? usbWaitReason() : null;
   const usbFull = isReady(state.usb) && waiting.some(i => i.error && /full/i.test(i.error));
   const offline = q.some(i => i.status === 'pending' && i.error);
   const brokenTool = state.tools?.tools.find(t => t.status === 'error');
-  const show = (cls: string, text: string) => { notice.hidden = false; notice.className = cls; notice.textContent = text; };
+  const show = (cls: string, text: string) => { setHidden(notice, false); setClass(notice, cls); setText(notice, text); };
   if (waitReason && state.usb.phase === 'absent') {
     show('notice', `${plural(waiting.length, 'song')} downloaded and waiting. Plug in your USB and they’ll be copied automatically.`);
   } else if (waitReason) {
@@ -1077,16 +1202,16 @@ function renderQueue(): void {
   } else if (offline) {
     show('notice warn', 'No internet connection — downloads continue automatically when it’s back.');
   } else {
-    notice.hidden = true;
+    setHidden(notice, true);
   }
 
   if (!q.length) {
-    list.innerHTML = emptyState('✅', 'Nothing downloading', 'Songs you add show up here while they download and copy to your USB.', findMusicBtn);
+    setHtml(list, emptyState('✅', 'Nothing downloading', 'Songs you add show up here while they download and copy to your USB.', findMusicBtn));
     return;
   }
   // Active first (in order), then finished newest-first.
   const ordered = [...active, ...finished.sort((a, b) => b.addedAt - a.addedAt)];
-  list.innerHTML = ordered.map(queueRow).join('');
+  reconcile(list, ordered.map(i => ({ key: i.id, html: queueRow(i) })));
 }
 
 // ============================================================
@@ -1104,7 +1229,11 @@ function loadBackup(): void {
 }
 
 /** Lower-cased relative paths of songs on the stick (History stores relative paths). */
-function onUsbSet(): Set<string> { return new Set(state.songs.map(s => s.relPath.toLowerCase())); }
+let onUsbCache: { from: Song[]; set: Set<string> } | null = null;
+function onUsbSet(): Set<string> {
+  if (onUsbCache?.from !== state.songs) onUsbCache = { from: state.songs, set: new Set(state.songs.map(s => s.relPath.toLowerCase())) };
+  return onUsbCache.set;
+}
 
 /** Same rules as the main process (usbWriter.sanitizeFilename / health.legacySanitize). */
 function safeName(t: string): string {
@@ -1113,14 +1242,19 @@ function safeName(t: string): string {
 function legacyName(t: string): string { return t.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 200); }
 
 /** Is this History song on the stick under any name it could have (incl. the old app's naming)? */
+const onUsbMemo = new WeakMap<BackupSong, { set: Set<string>; v: boolean }>();
 function isOnUsb(b: BackupSong, onUsb = onUsbSet()): boolean {
-  return [b.filename, `${legacyName(b.title)}.mp3`, `${safeName(b.title)}.mp3`, `Music/${safeName(b.title)}.mp3`]
+  const m = onUsbMemo.get(b);
+  if (m && m.set === onUsb) return m.v;
+  const v = [b.filename, `${legacyName(b.title)}.mp3`, `${safeName(b.title)}.mp3`, `Music/${safeName(b.title)}.mp3`]
     .some(n => onUsb.has(n.toLowerCase()));
+  onUsbMemo.set(b, { set: onUsb, v });
+  return v;
 }
 
 function renderBackup(): void {
   const list = el('backup-list');
-  if (!state.backupLoaded) { historyList.detach(); list.innerHTML = `<div class="loading-state"><div class="spinner"></div>Loading…</div>`; return; }
+  if (!state.backupLoaded) { historyList.detach(); setHtml(list, `<div class="loading-state"><div class="spinner"></div>Loading…</div>`); return; }
 
   const onUsb = onUsbSet();
   const missing = state.backup.filter(b => !isOnUsb(b, onUsb));
@@ -1128,19 +1262,19 @@ function renderBackup(): void {
   // Until the stick has been fully read (and old names matched), "missing"
   // would wrongly be everything → duplicate downloads. Wait for it.
   const settling = state.usb.activity === 'scan' || state.usb.healthRunning;
-  btn.disabled = !missing.length || !isReady(state.usb) || settling;
-  btn.textContent = !isReady(state.usb) ? '⬇ Plug in USB to restore'
+  setDisabled(btn, !missing.length || !isReady(state.usb) || settling);
+  setText(btn, !isReady(state.usb) ? '⬇ Plug in USB to restore'
     : settling ? 'Checking what’s on your USB…'
-    : missing.length ? `⬇ Put ${plural(missing.length, 'missing song')} back on USB` : '✓ Everything is on your USB';
+    : missing.length ? `⬇ Put ${plural(missing.length, 'missing song')} back on USB` : '✓ Everything is on your USB');
 
   if (!state.backup.length) {
     historyList.detach();
-    list.innerHTML = emptyState('📂', 'No history yet', 'Every song you add is remembered here, so you can restore it to a new USB later.', findMusicBtn);
+    setHtml(list, emptyState('📂', 'No history yet', 'Every song you add is remembered here, so you can restore it to a new USB later.', findMusicBtn));
     return;
   }
   const f = state.backupFilter.trim().toLowerCase();
   const rows = f ? state.backup.filter(b => b.title.toLowerCase().includes(f)) : state.backup;
-  if (!rows.length) { historyList.detach(); list.innerHTML = emptyState('🔎', 'Nothing matches your filter'); return; }
+  if (!rows.length) { historyList.detach(); setHtml(list, emptyState('🔎', 'Nothing matches your filter')); return; }
 
   historyOnUsb = onUsb;
   historyList.setItems(rows);
@@ -1161,7 +1295,7 @@ function historyRow(b: BackupSong): string {
         <button class="btn-icon btn-danger" data-action="forget" title="Remove from history" aria-label="Remove ${esc(b.title)} from history">🗑</button>
       </div></div>`;
 }
-const historyList = new VirtualList<BackupSong>(el('backup-list'), historyRow);
+const historyList = new VirtualList<BackupSong>(el('backup-list'), historyRow, b => b.id);
 
 // ============================================================
 // 10. SETTINGS + SETUP BANNER
@@ -1177,39 +1311,39 @@ function renderToolsUi(): void {
   const banner = el('setup-banner');
   const spinner = banner.querySelector<HTMLElement>('.spinner');
   if (installing.length) {
-    banner.hidden = false;
-    banner.className = 'banner banner-info';
+    setHidden(banner, false);
+    setClass(banner, 'banner banner-info');
     // One overall number, weighted by download size (yt-dlp ≈ 15 %, ffmpeg ≈ 60 %, Node ≈ 25 %).
     const weight: Record<string, number> = { ytdlp: 0.15, ffmpeg: 0.6, node: 0.25 };
     const overall = Math.round(t.tools.reduce((sum, x) =>
       sum + (weight[x.name] ?? 0) * (x.status === 'ready' || x.status === 'updating' ? 100 : x.status === 'installing' ? (x.progress ?? 0) : 0), 0));
-    el('setup-text').textContent = `Getting ready for first use… ${overall}% (only happens once)`;
+    setText(el('setup-text'), `Getting ready for first use… ${overall}% (only happens once)`);
     el('setup-bar').style.setProperty('--p', String(overall / 100));
-    el('setup-progress').hidden = false;
-    el('setup-retry-btn').hidden = true;
-    if (spinner) spinner.hidden = false;
+    setHidden(el('setup-progress'), false);
+    setHidden(el('setup-retry-btn'), true);
+    if (spinner) setHidden(spinner, false);
   } else if (broken.length && !t.ready) {
-    banner.hidden = false;
-    banner.className = 'banner banner-warn';
-    el('setup-text').textContent = `Couldn’t get ready: ${broken[0]!.error ?? 'unknown error'}${broken[0]!.incident ? ` (code ${broken[0]!.incident})` : ''}`;
-    el('setup-progress').hidden = true;
-    el('setup-retry-btn').hidden = false;
-    if (spinner) spinner.hidden = true;
+    setHidden(banner, false);
+    setClass(banner, 'banner banner-warn');
+    setText(el('setup-text'), `Couldn’t get ready: ${broken[0]!.error ?? 'unknown error'}${broken[0]!.incident ? ` (code ${broken[0]!.incident})` : ''}`);
+    setHidden(el('setup-progress'), true);
+    setHidden(el('setup-retry-btn'), false);
+    if (spinner) setHidden(spinner, true);
   } else {
-    banner.hidden = true;
+    setHidden(banner, true);
   }
 
   // A network problem fixes itself; only flag Settings when the user must act.
-  el('settings-badge').hidden = !broken.some(x => !/internet connection/i.test(x.error ?? ''));
+  setHidden(el('settings-badge'), !broken.some(x => !/internet connection/i.test(x.error ?? '')));
 
   // One plain-language line; the per-tool details are behind "details".
   const busy = t.tools.find(x => x.status === 'installing' || x.status === 'updating');
   const lastCheck = Math.min(...t.tools.map(x => x.checkedAt ?? Date.now()));
-  el('tools-summary').textContent = broken.length ? `⚠ ${broken[0]!.error ?? 'Something needs attention'}${broken[0]!.incident ? ` (code ${broken[0]!.incident})` : ''}`
+  setText(el('tools-summary'), broken.length ? `⚠ ${broken[0]!.error ?? 'Something needs attention'}${broken[0]!.incident ? ` (code ${broken[0]!.incident})` : ''}`
     : busy ? (busy.status === 'installing' ? `Setting up… ${busy.progress ?? 0}%` : 'Checking for updates…')
-    : t.ready ? `✓ Ready and up to date (checked ${ago(lastCheck)})` : 'Getting ready…';
+    : t.ready ? `✓ Ready and up to date (checked ${ago(lastCheck)})` : 'Getting ready…');
 
-  el('tools-list').innerHTML = t.tools.map(x => {
+  setHtml(el('tools-list'), t.tools.map(x => {
     let pill = '';
     if (x.status === 'updating') pill = `<span class="pill">Checking for updates…</span>`;
     else if (x.status === 'ready') pill = `<span class="pill ok">Up to date</span>`;
@@ -1221,13 +1355,13 @@ function renderToolsUi(): void {
         x.channel === 'nightly' ? 'nightly build (temporary — YouTube broke the stable one; switches back at the next stable release)' : '',
         x.source === 'system' ? 'system copy' : x.checkedAt ? `checked ${ago(x.checkedAt)}` : ''].filter(Boolean).join(' · ');
     return `<div class="tool-row"><div class="row-body"><div class="row-title">${esc(x.label)}</div><div class="row-meta">${meta}</div></div>${pill}</div>`;
-  }).join('');
+  }).join(''));
 }
 
 function renderSettings(): void {
   applyTheme();
   renderToolsUi();
-  el('app-version').textContent = state.settings?.appVersion ?? '–';
+  setText(el('app-version'), state.settings?.appVersion ?? '–');
 }
 
 // ============================================================
@@ -1531,17 +1665,17 @@ function bindEvents(): void {
   }));
   el('tools-details-btn').addEventListener('click', () => {
     const list = el('tools-list');
-    list.hidden = !list.hidden;
-    el('tools-details-btn').textContent = list.hidden ? 'details' : 'hide details';
+    setHidden(list, !list.hidden);
+    setText(el('tools-details-btn'), list.hidden ? 'details' : 'hide details');
   });
   el('check-updates-btn').addEventListener('click', () => {
     const btn = el<HTMLButtonElement>('check-updates-btn');
     btn.disabled = true;
-    el('check-updates-result').textContent = 'Checking…';
+    setText(el('check-updates-result'), 'Checking…');
     api.checkUpdates()
-      .then(() => { el('check-updates-result').textContent = ''; })
-      .catch(e => { el('check-updates-result').textContent = errMsg(e); })
-      .finally(() => { setTimeout(() => { btn.disabled = false; el('check-updates-result').textContent = ''; }, 5000); });
+      .then(() => { setText(el('check-updates-result'), ''); })
+      .catch(e => { setText(el('check-updates-result'), errMsg(e)); })
+      .finally(() => { setTimeout(() => { btn.disabled = false; setText(el('check-updates-result'), ''); }, 5000); });
   });
 
   el('export-history-btn').addEventListener('click', () => {
@@ -1592,13 +1726,13 @@ function bindEvents(): void {
   el('update-install-btn').addEventListener('click', () => {
     const btn = el<HTMLButtonElement>('update-install-btn');
     btn.disabled = true;
-    btn.textContent = 'Downloading…';
+    setText(btn, 'Downloading…');
     api.applyUpdate()
       .then(r => { if (!r.success) throw new Error(r.error ?? 'Update failed'); })
-      .catch(e => { toast(errMsg(e), 'error'); btn.disabled = false; btn.textContent = 'Update & restart'; });
+      .catch(e => { toast(errMsg(e), 'error'); btn.disabled = false; setText(btn, 'Update & restart'); });
   });
-  el('update-dismiss-btn').addEventListener('click', () => { el('update-banner').hidden = true; });
-  el('recovered-dismiss-btn').addEventListener('click', () => { el('recovered-banner').hidden = true; });
+  el('update-dismiss-btn').addEventListener('click', () => { setHidden(el('update-banner'), true); });
+  el('recovered-dismiss-btn').addEventListener('click', () => { setHidden(el('recovered-banner'), true); });
   el('setup-retry-btn').addEventListener('click', () => {
     (el('setup-retry-btn') as HTMLButtonElement).disabled = true;
     api.checkUpdates().catch(e => toast(errMsg(e), 'error'))
@@ -1632,13 +1766,13 @@ function boot(): void {
 
   const loadSettings = (attempt = 0): void => { void api.getSettings().then(s => {
     state.settings = s;
-    el('email-report-btn').hidden = !s.support?.email;
+    setHidden(el('email-report-btn'), !s.support?.email);
     state.theme = s.theme;
     applyTheme();
-    el('app-version').textContent = s.appVersion;
+    setText(el('app-version'), s.appVersion);
     if (s.recoveredFiles.length) {
-      el('recovered-text').textContent = 'Some app data was damaged (probably by a crash or power cut) and was restored from an automatic backup copy.';
-      el('recovered-banner').hidden = false;
+      setText(el('recovered-text'), 'Some app data was damaged (probably by a crash or power cut) and was restored from an automatic backup copy.');
+      setHidden(el('recovered-banner'), false);
     }
   }).catch(() => {
     applyTheme();

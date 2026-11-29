@@ -338,6 +338,49 @@ point-and-click user would.
 - **Small bundles.** Both bundles are minified, and everything else is plain
   DOM with one stylesheet.
 
+### Minimal redraws
+
+The goal: the screen changes only where something visible changed. Every
+update ends in a render function, batched to one per animation frame. None of
+them touches the page unless the result differs from what is already there.
+
+- **Unchanged updates aren't sent.** The stick is polled every 2 s. A status
+  identical to the last one sent is never sent to the window, so the window
+  does no work for it.
+- **Single values are written only if different.** Text, visibility, class,
+  `disabled`, attributes and HTML blocks go through `setText`, `setHidden`,
+  `setClass`, `setDisabled`, `setAttr` and `setHtml`. Writing the same value
+  still makes the browser re-check styles and layout, so same-value writes
+  are skipped.
+- **Lists are keyed** (`reconcile`). Rows are matched by id. Only rows whose
+  HTML changed are replaced, new ones are inserted, and gone ones removed.
+  Everything else stays untouched. A replaced row keeps its already-decoded
+  thumbnail and its keyboard focus. In the long lists, scrolling by one row
+  adds one row and removes one.
+- **Progress ticks** update the bar and the status text in place. Only a
+  change of stage (downloading → converting → copying) replaces the row.
+- **Lookups are cached.** "Is this added / on the stick?" uses sets that are
+  rebuilt only when the queue, History or song list changes. Refreshing 48
+  search results costs 48 lookups, not 48 × the size of each list.
+
+Measured in the test harness with 2,000 songs:
+
+| Update | Page changes |
+| --- | --- |
+| Identical USB status | 0 |
+| Repeated progress tick | 0 |
+| A progress tick | 2 (bar + text) |
+| One song changes stage | 1 row of 5 replaced |
+| A song is added (search results) | only its row (plus any row whose state changed) |
+| Scrolling the library by one row | +1 / −1 row of 30 |
+| Returning to search results | none to the rows |
+
+Why not signals (Preact Signals, Solid)? Signals would make the same DOM
+writes. The only thing they'd save is building and comparing a few short
+strings for the areas that may have changed. That costs microseconds, while
+a redraw costs milliseconds. They'd also mean a dependency and a rewrite of
+the whole window.
+
 ### Low-resource tuning, checked against the sources
 
 | Change | Why (source) |
