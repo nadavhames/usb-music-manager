@@ -61,7 +61,7 @@ export function errnoCode(e: unknown): string | undefined {
 export const cancelledError = (message = 'Cancelled.') => new AppError('cancelled', message);
 
 export const usbRemovedError = (detail?: string) =>
-  new AppError('usb-absent', 'The USB was removed. Plug it back in and the app will carry on.', detail);
+  new AppError('usb-absent', 'The USB was removed. Plug it back in and the app carries on.', detail);
 
 /** Map a Node/Bun fs error from an operation on the USB to an AppError. */
 export function usbFsError(e: unknown): AppError {
@@ -69,16 +69,16 @@ export function usbFsError(e: unknown): AppError {
   const code = errnoCode(e);
   const detail = e instanceof Error ? `${code ?? ''} ${e.message}`.trim() : String(e);
   switch (code) {
-    case 'ENOSPC': return new AppError('usb-full', 'The USB is full (or its folder can’t hold more files).', detail);
-    case 'EFBIG': return new AppError('usb-io', 'This song is too big for the USB’s file system (FAT32 allows at most 4 GB per file).', detail, 'fat32-4gb');
+    case 'ENOSPC': return new AppError('usb-full', 'Your USB is full, or its folder can’t hold more files.', detail);
+    case 'EFBIG': return new AppError('usb-io', 'This song is too big for your USB. Its format (FAT32) allows at most 4 GB per file.', detail, 'fat32-4gb');
     case 'ENOENT': case 'ENODEV': case 'ENXIO': case 'ENOTDIR':
       return usbRemovedError(detail);
     case 'EROFS': case 'EACCES': case 'EPERM':
-      return new AppError('usb-readonly', 'The USB is write-protected (check the lock switch on the stick).', detail);
+      return new AppError('usb-readonly', 'Your USB is locked (write-protected). Slide the lock switch on its side, then plug it in again.', detail);
     case 'EIO':
-      return new AppError('usb-io', 'The USB reported a read/write error. Try “Repair USB”.', detail);
+      return new AppError('usb-io', 'Your USB reported a read or write error. Open “On my USB” and choose Repair USB.', detail);
     default:
-      return new AppError('usb-io', 'Something went wrong talking to the USB.', detail);
+      return new AppError('usb-io', 'Couldn’t reach your USB. Unplug it, plug it back in and try again.', detail);
   }
 }
 
@@ -86,5 +86,5 @@ export function usbFsError(e: unknown): AppError {
 export function userMessage(e: unknown, context = 'operation'): string {
   if (e instanceof AppError) return e.message;
   console.error(`[error] unexpected failure during ${context}:`, e);
-  return 'Something unexpected went wrong. Please try again.';
+  return 'Something went wrong. Try again.';
 }

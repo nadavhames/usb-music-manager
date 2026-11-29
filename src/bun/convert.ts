@@ -117,7 +117,7 @@ export async function encodeMp3(opts: {
   meta: TrackMeta; sound: SoundOptions; signal: AbortSignal;
 }): Promise<void> {
   const exe = ffmpegExe(opts.ffmpegDir);
-  if (!existsSync(exe)) throw new AppError('tools-not-ready', 'The MP3 converter is still being set up — it will retry automatically.');
+  if (!existsSync(exe)) throw new AppError('tools-not-ready', 'The MP3 converter is still being set up. The song starts by itself when it’s ready.');
   const run = (thumb: string | null) => runProcess([exe, ...ffmpegArgs(opts.src, thumb, opts.out, opts.meta, opts.sound)], {
     signal: opts.signal,
     timeoutMs: 30 * 60_000, // a 3-hour mix on a slow CPU; normal songs take seconds
@@ -134,17 +134,17 @@ export async function encodeMp3(opts: {
     // seconds, never most of a song. (Skipped if ffprobe isn't there.)
     const [inSec, outSec] = await Promise.all([probeSeconds(opts.ffmpegDir, opts.src), probeSeconds(opts.ffmpegDir, opts.out)]);
     if (inSec !== null && outSec !== null && inSec > 20 && outSec < inSec * 0.5) {
-      throw new AppError('internal', 'Converting to MP3 failed (the result was incomplete).', `in ${inSec}s, out ${outSec}s\n${res.stderrTail}`);
+      throw new AppError('internal', 'Couldn’t convert this song to MP3. The result was incomplete.', `in ${inSec}s, out ${outSec}s\n${res.stderrTail}`);
     }
-    if (!existsSync(opts.out) || statSync(opts.out).size === 0) throw new AppError('internal', 'Converting to MP3 failed.', res.stderrTail);
+    if (!existsSync(opts.out) || statSync(opts.out).size === 0) throw new AppError('internal', 'Couldn’t convert this song to MP3.', res.stderrTail);
     return;
   }
   if (BROKEN_EXE.has(res.code ?? -1)) {
-    throw new AppError('tools-not-ready', 'The MP3 converter is damaged — it is being reinstalled automatically.', res.stderrTail);
+    throw new AppError('tools-not-ready', 'The MP3 converter is damaged. It’s being reinstalled automatically.', res.stderrTail);
   }
-  if (res.killed) throw new AppError('internal', 'Converting to MP3 took too long and was stopped.', res.stderrTail);
+  if (res.killed) throw new AppError('internal', 'Converting this song took too long, so it was stopped.', res.stderrTail);
   if (/No space left|ENOSPC/i.test(res.stderrTail)) {
-    throw new AppError('internal', 'Your computer’s disk is full — free some space and retry.', res.stderrTail, 'pc-disk-full');
+    throw new AppError('internal', 'Your computer’s disk is full. Free up some space, then retry.', res.stderrTail, 'pc-disk-full');
   }
-  throw new AppError('internal', 'Converting to MP3 failed.', res.stderrTail);
+  throw new AppError('internal', 'Couldn’t convert this song to MP3.', res.stderrTail);
 }

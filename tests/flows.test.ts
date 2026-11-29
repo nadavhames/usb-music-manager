@@ -29,7 +29,7 @@ describe('links', () => {
 
 describe('error handling', () => {
   test('progress markers never become the error message', () => {
-    expect(classifyFailure('UMMPROG  45.3%\nUMMPROG  46.0%').message).toBe('Download failed.');
+    expect(classifyFailure('UMMPROG  45.3%\nUMMPROG  46.0%').message).toBe('Couldn’t download this song.');
   });
   test('age/bot checks do not trigger a yt-dlp self-update', () => {
     expect(looksLikeStaleYtdlp('ERROR: Sign in to confirm your age')).toBe(false);

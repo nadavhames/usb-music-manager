@@ -126,7 +126,7 @@ function renderNotice(waiting: number): void {
   if (block) {
     showNotice(notice, block.warn ? 'warn' : 'info', { title: block.title,
       text: `${plural(waiting, 'song')} ${waiting === 1 ? 'is' : 'are'} downloaded and waiting. ${block.advice}` });
-  } else if (isReady(state.usb) && state.queue.some(i => i.status === 'waiting-usb' && i.error && /full/i.test(i.error))) {
+  } else if (isReady(state.usb) && state.queue.some(i => i.status === 'waiting-usb' && i.waitReason === 'usb-full')) {
     showNotice(notice, 'warn', { title: 'Your USB is full', text: 'Delete some songs in “On my USB” and the rest are copied automatically.' });
   } else if (tools && !tools.ready && state.queue.some(i => ACTIVE.has(i.status))) {
     if (broken) showNotice(notice, 'warn', { title: 'The downloader isn’t ready', text: `${esc(broken.error ?? 'Setup didn’t finish.')} Click “Check now” in Settings to try again.` });

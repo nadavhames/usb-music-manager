@@ -272,7 +272,7 @@ function notify(): void {
 function setStatus(name: ToolName, status: ToolState['status'], patch: Partial<ToolState> = {}): void {
   const cur = state[name].status;
   if (cur !== status && !ALLOWED[cur].includes(status)) console.error(`[tools] ${name}: illegal ${cur} → ${status}`);
-  Object.assign(state[name], { progress: undefined, error: undefined }, patch, { status });
+  Object.assign(state[name], { progress: undefined, error: undefined, offline: undefined }, patch, { status });
   notify();
 }
 function setProgress(name: ToolName, progress: number): void {
@@ -450,8 +450,8 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
   if (rec && !haveManaged) {
     vanished[name] = (vanished[name] ?? 0) + 1;
     if (vanished[name]! > 3 && !opts.force) {
-      const error = `Something on this PC (usually antivirus) keeps deleting ${spec.label.split(' (')[0]}. ` +
-        `Allow the folder ${TOOLS_DIR} in your antivirus, then click “Check now”.`;
+      const error = 'Something on this PC, usually antivirus, keeps deleting part of the downloader. ' +
+        `Allow the folder ${TOOLS_DIR} in your antivirus, then choose Check now.`;
       setStatus(name, 'error', { error, incident: recordIncident('T', new AppError('tools-not-ready', error, undefined, 'tool-vanished'), { tool: name }) });
       return 'failed';
     }
@@ -466,7 +466,7 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
   try {
     if (name === 'ytdlp') await maybeLeaveNightly(timeoutMs);
     const asset = await spec.latest(timeoutMs);
-    if (!asset) throw new Error('Not available for this computer — please install it manually.');
+    if (!asset) throw new Error('Not available for this computer. Install it yourself and restart the app.');
 
     if (haveManaged && rec!.sha256 === asset.sha256) {
       const now = Date.now();
@@ -487,10 +487,9 @@ async function doEnsure(name: ToolName, opts: { force?: boolean; onlyIfMissing?:
     // A failed UPDATE of a working tool is not user-facing breakage.
     if (working) setStatus(name, 'ready', before);
     else {
-      const shown = friendlyNetError(msg);
-      const offline = shown !== msg;
+      const { shown, offline } = friendlyToolError(msg);
       const incident = recordIncident('T', new AppError(offline ? 'network' : 'internal', shown, msg), { tool: name });
-      setStatus(name, 'error', { error: shown, incident });
+      setStatus(name, 'error', { error: shown, incident, offline: offline || undefined });
     }
     return 'failed';
   }
@@ -510,11 +509,18 @@ async function maybeLeaveNightly(timeoutMs: number): Promise<void> {
   }
 }
 
-function friendlyNetError(msg: string): string {
+/**
+ * What Settings and the setup banner say about a failed install. The raw
+ * error (HTTP status, unpack output…) stays in the problem report.
+ */
+function friendlyToolError(msg: string): { shown: string; offline: boolean } {
   if (/fetch failed|ENOTFOUND|ECONN|EAI_AGAIN|stalled|Unable to connect|network|timed? ?out|aborted/i.test(msg)) {
-    return 'No internet connection — will retry automatically.';
+    return { shown: 'No internet connection. The app tries again by itself.', offline: true };
   }
-  return msg;
+  if (/Not available for this computer/.test(msg)) return { shown: msg, offline: false };
+  if (/checksum/i.test(msg)) return { shown: 'A download arrived damaged. The app tries again by itself.', offline: false };
+  if (/No space left|ENOSPC/i.test(msg)) return { shown: 'Your computer’s disk is full. Free up some space, then choose Check now.', offline: false };
+  return { shown: 'Couldn’t set up the downloader. The app tries again later, or choose Check now.', offline: false };
 }
 
 // --------------------------------------------------------------------------

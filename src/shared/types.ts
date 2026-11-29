@@ -35,6 +35,8 @@ export interface QueueItem {
   progress: number;
   /** Friendly one-line error for the UI. */
   error?: string;
+  /** Why a downloaded song is parked instead of copied (with `error` as the text). */
+  waitReason?: 'usb-full' | 'usb-readonly';
   /** Raw tool output — kept in the main process; fetch with getQueueItemDetail. */
   errorDetail?: string;
   /** Push messages omit errorDetail (it can be KBs per item); this says one exists. */
@@ -164,6 +166,8 @@ export interface ToolState {
   /** yt-dlp only: release channel in use. */
   channel?: 'stable' | 'nightly';
   error?: string;
+  /** The error is only a missing internet connection (it fixes itself; Settings shows no badge). */
+  offline?: boolean;
   /** Problem code for `error`. */
   incident?: string;
   checkedAt?: number;

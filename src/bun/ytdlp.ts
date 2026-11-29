@@ -35,7 +35,7 @@ function baseArgs(t: ToolPaths): string[] {
   return args;
 }
 
-const notReady = () => new AppError('tools-not-ready', 'The downloader is still being set up — this happens automatically, please wait a moment.');
+const notReady = () => new AppError('tools-not-ready', 'The downloader is still being set up. It’s ready in a moment.');
 
 async function withTools<T>(fn: (t: ToolPaths) => Promise<T>): Promise<T> {
   const t = acquireTools();
@@ -48,22 +48,22 @@ async function withTools<T>(fn: (t: ToolPaths) => Promise<T>): Promise<T> {
 // --------------------------------------------------------------------------
 
 const RULES: [RegExp, ErrorCode, string, ErrorReason?][] = [
-  [/confirm your age|age-restricted|inappropriate for some users/i, 'video', 'Age-restricted video — YouTube requires sign-in for this one.', 'age'],
-  [/not a bot|Sign in to confirm/i, 'network', 'YouTube is temporarily blocking downloads from this network. It will retry later.', 'bot-check'],
+  [/confirm your age|age-restricted|inappropriate for some users/i, 'video', 'This video is age-restricted. YouTube requires signing in for it.', 'age'],
+  [/not a bot|Sign in to confirm/i, 'network', 'YouTube is blocking downloads from this network for now. The app retries later.', 'bot-check'],
   [/Private video/i, 'video', 'This video is private.', 'private'],
   [/Video unavailable|This video is not available|has been removed|account associated .* terminated/i, 'video', 'This video is no longer available on YouTube.', 'removed'],
-  [/members-only|Join this channel/i, 'video', 'Members-only video — cannot be downloaded.', 'members'],
+  [/members-only|Join this channel/i, 'video', 'This video is for channel members only, so it can’t be downloaded.', 'members'],
   [/live event|is live|Premieres in/i, 'video', 'Live streams and premieres can’t be downloaded until they finish.', 'live'],
   [/copyright|blocked it in your country|not available in your country/i, 'video', 'This video is blocked in your country.', 'geo'],
-  [/getaddrinfo|Failed to resolve|Temporary failure in name resolution|Unable to connect|Network is unreachable|timed out|Connection reset|No route to host|HTTP Error 5\d\d/i, 'network', 'Network problem — check your internet connection.'],
+  [/getaddrinfo|Failed to resolve|Temporary failure in name resolution|Unable to connect|Network is unreachable|timed out|Connection reset|No route to host|HTTP Error 5\d\d/i, 'network', 'Couldn’t connect. Check your internet connection.'],
   [/Requested format is not available/i, 'video', 'YouTube offers no playable audio for this video right now.', 'no-audio'],
   [/Unsupported URL/i, 'video', 'That link isn’t a YouTube video or playlist.', 'unsupported-url'],
-  [/ffmpeg not found|ffprobe and ffmpeg not found/i, 'tools-not-ready', 'The MP3 converter is still being set up — it will retry automatically.'],
-  [/No space left|ENOSPC|disk full/i, 'internal', 'Your computer’s disk is full — free some space and retry.', 'pc-disk-full'],
+  [/ffmpeg not found|ffprobe and ffmpeg not found/i, 'tools-not-ready', 'The MP3 converter is still being set up. The song starts by itself when it’s ready.'],
+  [/No space left|ENOSPC|disk full/i, 'internal', 'Your computer’s disk is full. Free up some space, then retry.', 'pc-disk-full'],
 ];
 
 /** Turn yt-dlp's stderr into an AppError with a plain-language message. */
-export function classifyFailure(rawStderr: string, fallback = 'Download failed.'): AppError {
+export function classifyFailure(rawStderr: string, fallback = 'Couldn’t download this song.'): AppError {
   // Our own progress/print markers are not errors.
   const stderr = rawStderr.split(/\r?\n/).filter(l => !/^UMM(PROG|FILE)/.test(l)).join('\n');
   for (const [re, code, msg, reason] of RULES) if (re.test(stderr)) return new AppError(code, msg, stderr, reason);
@@ -108,7 +108,7 @@ export async function searchYoutube(query: string, count = 12): Promise<SearchOu
       if (link) args.push(link.isPlaylist ? '--yes-playlist' : '--no-playlist', '--playlist-end', '200');
       const res = await runProcess([t.ytdlp, ...args, '--', target], { signal: ctrl.signal, timeoutMs: 90_000 });
       if (ctrl.signal.aborted) throw cancelledError('Search cancelled.');
-      if (res.code !== 0 && !res.stdout.trim()) throw classifyFailure(res.stderrTail, 'Search failed.');
+      if (res.code !== 0 && !res.stdout.trim()) throw classifyFailure(res.stderrTail, 'Couldn’t search YouTube.');
       const results = res.stdout.split('\n').map(parseResult).filter((r): r is YoutubeSearchResult => r !== null);
       return { results, isLink, isPlaylist: !!link?.isPlaylist, playlistUrl: link?.playlistUrl };
     });
@@ -226,11 +226,11 @@ async function extractPreview(url: string, signal: AbortSignal): Promise<Preview
       { signal, timeoutMs: 60_000 },
     );
     if (signal.aborted) throw cancelledError('Preview cancelled.');
-    if (res.code !== 0 || !res.stdout.trim()) throw classifyFailure(res.stderrTail, 'Preview unavailable.');
+    if (res.code !== 0 || !res.stdout.trim()) throw classifyFailure(res.stderrTail, 'This preview can’t be played.');
 
     let info: Record<string, unknown>;
     try { info = JSON.parse(res.stdout.trim().split('\n')[0]!) as Record<string, unknown>; }
-    catch { throw new AppError('internal', 'Preview unavailable.', 'yt-dlp returned unreadable JSON'); }
+    catch { throw new AppError('internal', 'This preview can’t be played.', 'yt-dlp returned unreadable JSON'); }
 
     // Selected single format → top-level url/http_headers; be defensive anyway.
     const fmt = (info['requested_formats'] as Record<string, unknown>[] | undefined)?.[0]
@@ -238,7 +238,7 @@ async function extractPreview(url: string, signal: AbortSignal): Promise<Preview
       ?? info;
     const mediaUrl = String(info['url'] ?? fmt['url'] ?? '');
     const protocol = String(info['protocol'] ?? fmt['protocol'] ?? 'https');
-    if (!/^https:\/\//.test(mediaUrl) || !/^https?$/.test(protocol)) throw new AppError('video', 'Preview unavailable for this video.');
+    if (!/^https:\/\//.test(mediaUrl) || !/^https?$/.test(protocol)) throw new AppError('video', 'This video can’t be previewed.');
     const headers = Object.fromEntries(Object.entries((info['http_headers'] ?? fmt['http_headers'] ?? {}) as Record<string, unknown>)
       .filter(([, v]) => typeof v === 'string')) as Record<string, string>;
 
@@ -412,7 +412,7 @@ async function runDownload(opts: DownloadOptions, source: string[], useSponsorBl
 
       if (signal.aborted) throw cancelledError();
       // Our idle timeout fired: nothing arrived for a long time (connection dropped, PC slept).
-      if (res.killed) throw new AppError('network', 'The download stalled — waiting for the internet connection.', res.stderrTail, 'stalled');
+      if (res.killed) throw new AppError('network', 'The download stalled. It continues when the connection is back.', res.stderrTail, 'stalled');
       const downloaded = finalPath && existsSync(finalPath) ? finalPath : null;
       switch (downloadOutcome(res.code, res.stderrTail, !!downloaded, useSponsorBlock)) {
         case 'ok': break;
@@ -425,7 +425,7 @@ async function runDownload(opts: DownloadOptions, source: string[], useSponsorBl
         case 'fail':
           throw classifyFailure(res.stderrTail);
       }
-      if (!downloaded) throw new AppError('internal', 'The download finished but no audio file was produced.', res.stderrTail);
+      if (!downloaded) throw new AppError('internal', 'Couldn’t get the audio for this song.', res.stderrTail);
 
       // The one MP3 encode (convert.ts), then move it into staging in one rename.
       if (stage === 'downloading') { stage = 'converting'; onProgress('converting', 0); }

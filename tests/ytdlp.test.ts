@@ -8,9 +8,9 @@ const friendlyError = (stderr: string) => classifyFailure(stderr).message;
 describe('friendlyError', () => {
   test('maps common yt-dlp failures to plain language', () => {
     expect(friendlyError('ERROR: [youtube] abc: Video unavailable')).toMatch(/no longer available/);
-    expect(friendlyError('ERROR: [youtube] abc: Sign in to confirm your age')).toMatch(/Age-restricted/);
-    expect(friendlyError("ERROR: [youtube] abc: Sign in to confirm you’re not a bot")).toMatch(/temporarily blocking/);
-    expect(friendlyError('urlopen error [Errno 11001] getaddrinfo failed')).toMatch(/Network/);
+    expect(friendlyError('ERROR: [youtube] abc: Sign in to confirm your age')).toMatch(/age-restricted/);
+    expect(friendlyError("ERROR: [youtube] abc: Sign in to confirm you’re not a bot")).toMatch(/blocking downloads/);
+    expect(friendlyError('urlopen error [Errno 11001] getaddrinfo failed')).toMatch(/internet connection/);
   });
   test('falls back to the last ERROR line without the noisy prefix', () => {
     expect(friendlyError('[info] x\nERROR: [youtube] dQw4w9WgXcQ: Something odd')).toBe('Something odd');

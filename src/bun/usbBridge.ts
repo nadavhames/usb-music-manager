@@ -70,7 +70,7 @@ export class UsbOperations {
   get current(): UsbOperation | null { return this.running; }
 
   start(op: UsbOperation, run: () => Promise<RepairResult>): { started: boolean; error?: string } {
-    if (this.running) return { started: false, error: 'Another USB operation is already running.' };
+    if (this.running) return { started: false, error: 'Another USB task is still running. Try again when it finishes.' };
     this.running = op;
     void this.settle(op, run)
       .then(result => this.onDone(op, result))

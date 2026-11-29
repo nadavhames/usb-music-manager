@@ -163,7 +163,7 @@ export class UsbController {
   /** Has this stick (by id) been confirmed by the user's action? Rejects stale UI requests. */
   private assertSameDrive(expectedId: string | undefined): void {
     if (expectedId && this.drive?.id !== expectedId) {
-      throw new AppError('usb-absent', 'The USB changed since you clicked — please check which USB is selected and try again.');
+      throw new AppError('usb-absent', 'A different USB is plugged in now. Check which USB is selected, then try again.');
     }
   }
 
@@ -325,9 +325,9 @@ export class UsbController {
   private assertReady(): void {
     switch (this.phase) {
       case 'ready': return;
-      case 'absent': throw new AppError('usb-absent', 'No USB plugged in.');
-      case 'unreadable': throw new AppError('usb-unreadable', 'This USB can’t be read — use “Repair USB”.');
-      default: throw new AppError('usb-busy', 'The USB is busy (ejecting or repairing). Try again in a moment.');
+      case 'absent': throw new AppError('usb-absent', 'No USB is plugged in.');
+      case 'unreadable': throw new AppError('usb-unreadable', 'Windows can’t read this USB. Open “On my USB” and choose Repair USB.');
+      default: throw new AppError('usb-busy', 'Your USB is busy being ejected or repaired. Try again in a moment.');
     }
   }
 
@@ -435,7 +435,7 @@ export class UsbController {
     const deleted = new Set<string>();
     let firstError: unknown;
     await this.withUsb('delete', async drive => {
-      if (expectedDriveId && drive.id !== expectedDriveId) throw new AppError('usb-absent', 'The USB changed — nothing was deleted.');
+      if (expectedDriveId && drive.id !== expectedDriveId) throw new AppError('usb-absent', 'A different USB is plugged in now, so nothing was deleted.');
       for (const rel of relPaths) {
         try { await deleteFromUsb(drive.path, rel); deleted.add(rel); }
         catch (e) { firstError ??= e; console.warn('[usb] delete failed:', rel, e); }
@@ -464,8 +464,8 @@ export class UsbController {
   private async maintenance<T>(phase: 'ejecting' | 'repairing' | 'formatting', firstStep: string,
     expectedDriveId: string | undefined, fn: (drive: DriveInternal) => Promise<T>): Promise<T> {
     const drive = this.drive;
-    if (this.inMaintenance) throw new AppError('usb-busy', 'Another USB operation is already running.');
-    if (!drive) throw new AppError('usb-absent', 'No USB plugged in.');
+    if (this.inMaintenance) throw new AppError('usb-busy', 'Another USB task is still running. Try again when it finishes.');
+    if (!drive) throw new AppError('usb-absent', 'No USB is plugged in.');
     this.assertSameDrive(expectedDriveId);
     this.healthAbort?.abort();
     this.maintenanceStep = firstStep;
@@ -474,7 +474,7 @@ export class UsbController {
     try {
       // Still the same stick at that letter? (It could have been swapped while we waited.)
       const now = (await detectDrives())?.find(d => d.path === drive.path);
-      if (!now || now.id !== drive.id) throw new AppError('usb-absent', 'The USB was removed or swapped — nothing was changed.');
+      if (!now || now.id !== drive.id) throw new AppError('usb-absent', 'The USB was removed or swapped, so nothing was changed.');
       return await fn(now);
     } finally {
       this.lock.release();
@@ -534,15 +534,15 @@ export class UsbController {
 
   /** Throws like `repair`. */
   async format(expectedDriveId?: string): Promise<RepairResult> {
-    return await this.maintenance('formatting', 'Formatting the USB (Windows will ask for permission)…', expectedDriveId, async drive => {
+    return await this.maintenance('formatting', 'Formatting the USB (Windows asks for permission)…', expectedDriveId, async drive => {
       const r = await formatUsb(drive, drive.readable ? drive.label : 'MUSIC');
-      if (r.cancelled) return { success: false, cancelled: true, summary: 'Formatting needs your permission — choose “Yes” when Windows asks.' };
+      if (r.cancelled) return { success: false, cancelled: true, summary: 'Formatting needs your permission. Try again and choose “Yes” when Windows asks.' };
       if (!r.ok) {
         console.error('[usb] format failed:', r.detail);
-        return { success: false, summary: 'Windows could not format this USB. It may be physically damaged — try another stick.' };
+        return { success: false, summary: 'Windows couldn’t format this USB. It may be physically damaged, so try another USB.' };
       }
       const added = this.cb.requeueAll();
-      return { success: true, requeued: added, summary: `USB formatted. Putting ${added} song${added === 1 ? '' : 's'} back from your History.` };
+      return { success: true, requeued: added, summary: `USB formatted. Adding ${added} song${added === 1 ? '' : 's'} back from your History.` };
     });
   }
 

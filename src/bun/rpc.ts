@@ -68,7 +68,7 @@ export function createAppRpc(ctx: RpcContext) {
         async checkUsbHealth() { await usb.recheck(); return usbPush.full(); },
         ejectUsb: ({ driveId }) => usbOps.start('eject', async () => {
           await usb.eject(driveId);
-          return { success: true, summary: 'USB ejected — safe to unplug.' };
+          return { success: true, summary: 'You can unplug your USB now.' };
         }),
         repairUsb: ({ driveId }) => usbOps.start('repair', () => usb.repair(driveId)),
         formatUsb: ({ driveId }) => usbOps.start('format', () => usb.format(driveId)),
@@ -81,7 +81,7 @@ export function createAppRpc(ctx: RpcContext) {
         },
         openUsbFolder() {
           const p = usb.readyPath();
-          if (!p) return { success: false, error: 'No USB plugged in.' };
+          if (!p) return { success: false, error: 'No USB is plugged in.' };
           return { success: Utils.openPath(p) };
         },
 
@@ -203,7 +203,7 @@ export function createAppRpc(ctx: RpcContext) {
         async checkAppUpdate() {
           try {
             const r = await checkForAppUpdate();
-            if (!r.installed) return { available: false, error: 'Updates are only available in installed builds.' };
+            if (!r.installed) return { available: false, error: 'Updates work only in the installed app.' };
             if (r.version) ctx.updateAvailable(r.version);
             return { available: r.available, version: r.version };
           } catch (e) { return { available: false, ...reportProblem('A', e, 'app update check') }; }
