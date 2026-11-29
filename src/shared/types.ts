@@ -37,6 +37,8 @@ export interface QueueItem {
   errorDetail?: string;
   /** Final file name used on the USB (set once copied). */
   usbFilename?: string;
+  /** Repair: damaged file on the stick this download replaces once copied. */
+  replaceRelPath?: string;
   addedAt: number;
 }
 
@@ -101,9 +103,17 @@ export interface RepairResult {
   requeued?: number;
 }
 
+/** See UsbController for the transition table. */
+export type UsbPhase = 'absent' | 'ready' | 'unreadable' | 'ejecting' | 'repairing' | 'formatting';
+/** What currently holds the USB lock (only one at a time). */
+export type UsbActivity = 'scan' | 'health' | 'copy' | 'delete' | 'cleanup' | null;
+
 export interface UsbStatus {
-  connected: boolean;
-  /** All removable drives currently attached. */
+  phase: UsbPhase;
+  activity: UsbActivity;
+  /** A background health check is in progress (may be yielding the lock). */
+  healthRunning: boolean;
+  /** All USB drives currently attached. */
   drives: DriveInfo[];
   /** The drive the app is using. */
   drive?: DriveInfo;
@@ -114,20 +124,14 @@ export interface UsbStatus {
   songs?: Song[];
   /** Bumped whenever `songs` changes. */
   songsVersion: number;
-  scanning?: boolean;
+  health?: UsbHealth;
+  /** Human-readable progress while ejecting / repairing / formatting. */
+  maintenanceStep?: string;
+  /** Set after a successful eject until a stick is attached again. */
+  ejectedLabel?: string;
   avgSongSizeBytes?: number;
   estimatedSongsFit?: number;
   isFull?: boolean;
-  /** Set while a copy to the stick is in progress — do not unplug. */
-  busy?: boolean;
-  ejecting?: boolean;
-  health?: UsbHealth;
-  checkingHealth?: boolean;
-  repairing?: boolean;
-  /** Human-readable step while repairing. */
-  repairStep?: string;
-  /** Set briefly after a successful eject. */
-  ejectedLabel?: string;
 }
 
 export type ToolName = 'ytdlp' | 'ffmpeg' | 'node';
@@ -135,12 +139,16 @@ export type ToolName = 'ytdlp' | 'ffmpeg' | 'node';
 export interface ToolState {
   name: ToolName;
   label: string;
-  status: 'missing' | 'installing' | 'ready' | 'error';
+  /**
+   * missing → installing → ready ⇄ updating;  installing → error → installing
+   * ('ready' and 'updating' are both usable.)
+   */
+  status: 'missing' | 'installing' | 'ready' | 'updating' | 'error';
   version?: string;
   /** 0-100 while installing/updating */
   progress?: number;
-  /** Background update in progress for an already-working tool. */
-  updating?: boolean;
+  /** yt-dlp only: release channel in use. */
+  channel?: 'stable' | 'nightly';
   error?: string;
   checkedAt?: number;
   source?: 'managed' | 'system';
@@ -171,6 +179,8 @@ export interface AppSettings {
 
 type Empty = Record<string, never>;
 type Ok = { success: boolean; error?: string };
+type Started = { started: boolean; error?: string };
+export type UsbOperation = 'eject' | 'repair' | 'format';
 
 export type AppRPC = {
   bun: RPCSchema<{
@@ -179,11 +189,13 @@ export type AppRPC = {
       getUsbStatus:         { params: Empty; response: UsbStatus };
       refreshUsb:           { params: Empty; response: UsbStatus };
       selectDrive:          { params: { id: string }; response: UsbStatus };
-      ejectUsb:             { params: Empty; response: Ok };
+      // Long-running: these return at once; the outcome arrives as a
+      // `usbOperationResult` message (chkdsk can take many minutes).
+      ejectUsb:             { params: Empty; response: Started };
       deleteSong:           { params: { relPath: string }; response: Ok };
       checkUsbHealth:       { params: Empty; response: UsbStatus };
-      repairUsb:            { params: Empty; response: RepairResult };
-      formatUsb:            { params: Empty; response: RepairResult };
+      repairUsb:            { params: Empty; response: Started };
+      formatUsb:            { params: Empty; response: Started };
       // YouTube
       searchYoutube:        { params: { query: string }; response: { results: YoutubeSearchResult[]; error?: string } };
       getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { url: string; error?: string } };
@@ -202,7 +214,8 @@ export type AppRPC = {
       getSettings:          { params: Empty; response: AppSettings };
       setTheme:             { params: { theme: Theme }; response: Empty };
       getToolsStatus:       { params: Empty; response: ToolsStatus };
-      checkToolUpdates:     { params: Empty; response: ToolsStatus };
+      /** Starts a check; progress/outcome arrive as `toolsStatusChanged`. */
+      checkToolUpdates:     { params: Empty; response: Started };
       // App update
       applyUpdate:          { params: Empty; response: Ok };
     };
@@ -220,6 +233,7 @@ export type AppRPC = {
       backupChanged:      Empty;
       updateAvailable:    { version: string };
       notify:             { msg: string; level: 'info' | 'error' };
+      usbOperationResult: { op: UsbOperation; result: RepairResult };
     };
   }>;
 };

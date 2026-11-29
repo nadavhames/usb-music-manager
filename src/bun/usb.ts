@@ -20,7 +20,7 @@ import { join, extname, basename, relative, sep } from 'path';
 import type { DriveInfo, Song } from '../shared/types';
 import { IS_WIN } from './paths';
 import { runProcess } from './proc';
-import { kernel32, queryDevice, wstr, fromW, type Kernel32 } from './winapi';
+import { kernel32, queryDevice, hasMedia, wstr, fromW, type Kernel32 } from './winapi';
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.aac', '.wma', '.opus']);
 const SKIP_DIRS = new Set(['system volume information', '$recycle.bin', 'recycler', 'lost+found', '.trashes', '.spotlight-v100', '.fseventsd']);
@@ -72,7 +72,8 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
     const totalBytes = okSpace ? Number(new DataView(total.buffer).getBigUint64(0, true)) : 0;
 
     if (!okVol || !okSpace || !totalBytes) {
-      if (volErr === ERROR_NOT_READY || volErr === 2 || volErr === 3) continue; // no media
+      // Empty card-reader slot vs. a stick Windows can't read: ask the device.
+      if (volErr === ERROR_NOT_READY || !hasMedia(k, letter)) continue;
       if (!model) model = queryDevice(k, letter)?.model ?? '';
       // A stick is there but Windows can't read its file system (RAW / corrupt).
       // Show it instead of hiding it, so it can be repaired.
@@ -102,8 +103,9 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
 async function detectWindowsPowershell(): Promise<DriveInternal[]> {
   const script = 'Get-CimInstance Win32_LogicalDisk -Filter "DriveType=2" | ' +
     'Select-Object DeviceID,FreeSpace,Size,VolumeSerialNumber,VolumeName,FileSystem | ConvertTo-Json -Compress';
-  const res = await runProcess(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs: 20_000 });
-  if (res.code !== 0 || !res.stdout.trim()) return [];
+  const res = await runProcess(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs: 20_000, boost: false });
+  if (res.code !== 0) throw new Error(`PowerShell drive query failed: ${res.stderrTail.slice(-200)}`);
+  if (!res.stdout.trim()) return [];
   const raw = JSON.parse(res.stdout) as unknown;
   const rows = (Array.isArray(raw) ? raw : [raw]) as Record<string, unknown>[];
   return rows
@@ -135,9 +137,9 @@ interface LsblkDev {
 async function detectLinux(): Promise<DriveInternal[]> {
   const res = await runProcess(
     ['lsblk', '-J', '-b', '-o', 'NAME,PATH,PKNAME,HOTPLUG,RM,MOUNTPOINT,FSAVAIL,FSSIZE,UUID,LABEL,FSTYPE'],
-    { timeoutMs: 10_000 },
+    { timeoutMs: 10_000, boost: false },
   );
-  if (res.code !== 0) return [];
+  if (res.code !== 0) throw new Error(`lsblk failed: ${res.stderrTail.slice(-200)}`);
   const data = JSON.parse(res.stdout) as { blockdevices?: LsblkDev[] };
   const yes = (v: unknown) => v === true || v === '1' || v === 1;
   const out: DriveInternal[] = [];
@@ -170,7 +172,11 @@ async function detectLinux(): Promise<DriveInternal[]> {
 // Public: detection
 // --------------------------------------------------------------------------
 
-export async function detectDrives(): Promise<DriveInternal[]> {
+/**
+ * All attached USB drives, or `null` if detection itself failed (callers
+ * must not mistake a failed probe for "the stick was removed").
+ */
+export async function detectDrives(): Promise<DriveInternal[] | null> {
   try {
     if (IS_WIN) {
       const k = await kernel32();
@@ -179,7 +185,7 @@ export async function detectDrives(): Promise<DriveInternal[]> {
     return await detectLinux();
   } catch (e) {
     console.error('[usb] detection error:', e);
-    return [];
+    return null;
   }
 }
 

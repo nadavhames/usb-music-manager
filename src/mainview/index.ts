@@ -1,7 +1,7 @@
 import { Electroview } from 'electrobun/view';
 import type {
-  AppRPC, AppSettings, BackupSong, QueueItem, QueueStatus, Song, Theme, ToolsStatus,
-  UsbStatus, YoutubeSearchResult,
+  AppRPC, AppSettings, BackupSong, QueueItem, QueueStatus, RepairResult, Song, Theme, ToolsStatus,
+  UsbOperation, UsbStatus, YoutubeSearchResult,
 } from '../shared/types';
 
 // ============================================================
@@ -12,7 +12,7 @@ type View = 'library' | 'search' | 'queue' | 'backup' | 'settings';
 
 const state = {
   view: 'library' as View,
-  usb: { connected: false, drives: [], songsVersion: -1 } as UsbStatus,
+  usb: { phase: 'absent', activity: null, healthRunning: false, drives: [], songsVersion: -1 } as UsbStatus,
   songs: [] as Song[],
   renderedSongsKey: '',
   queue: [] as QueueItem[],
@@ -77,6 +77,7 @@ const rpc = Electroview.defineRPC<AppRPC>({
         el('update-banner').hidden = false;
       },
       notify({ msg, level }) { toast(msg, level); },
+      usbOperationResult({ op, result }) { onUsbOperationResult(op, result); },
     },
   },
 });
@@ -186,6 +187,11 @@ function emptyState(icon: string, title: string, hint = '', action = ''): string
 }
 const findMusicBtn = `<button class="btn btn-primary" data-action="goto-search">🔍 Find music</button>`;
 
+// USB phase helpers — the backend's UsbController owns the state machine.
+const isAttached = (u: UsbStatus) => u.phase !== 'absent';
+const isReady = (u: UsbStatus) => u.phase === 'ready';
+const inMaintenance = (u: UsbStatus) => u.phase === 'ejecting' || u.phase === 'repairing' || u.phase === 'formatting';
+
 // ============================================================
 // 4. THEME
 // ============================================================
@@ -207,7 +213,7 @@ darkQuery.addEventListener('change', applyTheme);
 let notifiedHealthKey = '';
 function applyUsbStatus(status: UsbStatus): void {
   const h = status.health;
-  if (h && (h.state === 'damaged' || h.state === 'unreadable') && status.drive && !status.repairing) {
+  if (h && (h.state === 'damaged' || h.state === 'unreadable') && status.drive && !inMaintenance(status)) {
     const key = `${status.drive.id}|${h.checkedAt}`;
     if (key !== notifiedHealthKey && state.view !== 'library') {
       toast('Problems found on your USB — open “On my USB” to repair it.', 'error');
@@ -215,7 +221,7 @@ function applyUsbStatus(status: UsbStatus): void {
     notifiedHealthKey = key;
   }
   if (status.songs) state.songs = status.songs;
-  else if (!status.connected) state.songs = [];
+  else if (!isAttached(status)) state.songs = [];
   state.usb = status;
   schedule(renderUsbPanel);
   if (state.view === 'library') schedule(renderLibrary);
@@ -227,19 +233,20 @@ function applyUsbStatus(status: UsbStatus): void {
 function renderUsbPanel(): void {
   const u = state.usb;
   const ind = el('usb-indicator');
-  const unhealthy = u.connected && (u.health?.state === 'damaged' || u.health?.state === 'unreadable' || u.drive?.readable === false);
-  ind.className = `usb-indicator ${unhealthy ? 'warn' : u.busy && u.connected ? 'busy' : u.connected ? 'connected' : 'disconnected'}`;
+  const unhealthy = u.phase === 'unreadable' || (isReady(u) && u.health?.state === 'damaged');
+  const writing = u.activity === 'copy' || u.activity === 'delete' || u.phase === 'repairing' || u.phase === 'formatting';
+  ind.className = `usb-indicator ${unhealthy ? 'warn' : writing ? 'busy' : isAttached(u) ? 'connected' : 'disconnected'}`;
 
-  if (u.ejecting) {
+  if (u.phase === 'ejecting') {
     el('usb-name').textContent = 'Ejecting…';
-    el('usb-sub').textContent = 'Please wait';
-  } else if (u.repairing) {
-    el('usb-name').textContent = 'Repairing USB…';
+    el('usb-sub').textContent = u.maintenanceStep ?? 'Please wait';
+  } else if (u.phase === 'repairing' || u.phase === 'formatting') {
+    el('usb-name').textContent = u.phase === 'repairing' ? 'Repairing USB…' : 'Formatting USB…';
     el('usb-sub').textContent = 'Don’t unplug it';
-  } else if (u.connected && u.drive && !u.drive.readable) {
+  } else if (u.phase === 'unreadable' && u.drive) {
     el('usb-name').textContent = u.drive.label || 'USB drive';
     el('usb-sub').textContent = '⚠ Needs repair';
-  } else if (u.connected && u.drive) {
+  } else if (isReady(u) && u.drive) {
     el('usb-name').textContent = u.drive.label || `USB (${u.drive.path.replace(/\\$/, '')})`;
     el('usb-sub').textContent = `${formatBytes(u.drive.freeBytes)} free`;
   } else if (u.ejectedLabel) {
@@ -250,9 +257,10 @@ function renderUsbPanel(): void {
     el('usb-sub').textContent = 'Plug in a USB stick';
   }
 
-  el('usb-busy').hidden = !((u.busy || u.repairing) && u.connected);
-  el('usb-busy').textContent = u.repairing ? '⚠ Repairing — don’t unplug' : '⚠ Copying — don’t unplug';
-  el('eject-btn').hidden = !u.connected || !!u.ejecting || !!u.repairing;
+  el('usb-busy').hidden = !writing;
+  el('usb-busy').textContent = u.phase === 'repairing' ? '⚠ Repairing — don’t unplug'
+    : u.phase === 'formatting' ? '⚠ Formatting — don’t unplug' : '⚠ Copying — don’t unplug';
+  el('eject-btn').hidden = !(u.phase === 'ready' || u.phase === 'unreadable');
 
   const sel = el<HTMLSelectElement>('drive-select');
   sel.hidden = u.drives.length < 2;
@@ -268,7 +276,7 @@ function renderLibrary(): void {
 
   // Space card
   const card = el('space-card');
-  if (u.connected && u.drive && u.drive.totalBytes) {
+  if (isReady(u) && u.drive && u.drive.totalBytes) {
     card.hidden = false;
     const used = ((u.drive.totalBytes - u.drive.freeBytes) / u.drive.totalBytes) * 100;
     el('space-bar').style.width = `${used.toFixed(1)}%`;
@@ -279,24 +287,24 @@ function renderLibrary(): void {
     card.hidden = true;
   }
 
-  el('library-filter').hidden = !(u.connected && state.songs.length > 8);
+  el('library-filter').hidden = !(isReady(u) && state.songs.length > 8);
   const summary = el('library-summary');
   renderHealth();
 
-  if (!u.connected) {
+  if (!isAttached(u)) {
     summary.hidden = true;
     state.renderedSongsKey = '';
     list.innerHTML = emptyState('🔌', u.ejectedLabel ? 'USB safely removed' : 'Plug in your USB stick',
       'Songs you add are downloaded right away and copied to the USB automatically when it’s plugged in.', findMusicBtn);
     return;
   }
-  if (u.drive && !u.drive.readable) {
+  if (!isReady(u)) { // unreadable or under maintenance: the health notice explains
     summary.hidden = true;
     state.renderedSongsKey = '';
     list.innerHTML = '';
     return;
   }
-  if (u.scanning && !state.songs.length) {
+  if (u.activity === 'scan' && !state.songs.length) {
     summary.hidden = true;
     state.renderedSongsKey = '';
     list.innerHTML = `<div class="loading-state"><div class="spinner"></div>Reading your USB…</div>`;
@@ -351,12 +359,13 @@ function renderHealth(): void {
   const h = u.health;
   const r = state.repairResult && Date.now() - state.repairResult.at < 120_000 ? state.repairResult : null;
 
-  if (!u.connected) { box.hidden = true; return; }
+  if (!isAttached(u)) { box.hidden = true; return; }
 
-  if (u.repairing) {
+  if (u.phase === 'repairing' || u.phase === 'formatting' || u.phase === 'ejecting') {
     box.hidden = false;
     box.className = 'notice health';
-    box.innerHTML = `<div class="health-row"><span class="spinner"></span><span class="health-text"><b>Repairing your USB…</b> ${esc(u.repairStep ?? '')}</span></div>
+    const what = u.phase === 'repairing' ? 'Repairing your USB…' : u.phase === 'formatting' ? 'Formatting your USB…' : 'Ejecting…';
+    box.innerHTML = `<div class="health-row"><span class="spinner"></span><span class="health-text"><b>${what}</b> ${esc(u.maintenanceStep ?? '')}</span></div>
       <div class="hint">Keep the USB plugged in. This can take a few minutes on large sticks.</div>`;
     return;
   }
@@ -369,7 +378,7 @@ function renderHealth(): void {
       box.hidden = false;
       box.className = `notice health ${r.ok ? 'ok' : 'bad'}`;
       box.innerHTML = `<div class="health-row"><span class="health-text">${esc(r.text)}</span><button class="link-btn" data-action="dismiss-repair">dismiss</button></div>`;
-    } else if (u.checkingHealth && !h) {
+    } else if (u.healthRunning && !h) {
       box.hidden = false;
       box.className = 'notice health';
       box.innerHTML = `<div class="health-row"><span class="spinner"></span><span class="health-text">Checking this USB for problems…</span></div>`;
@@ -418,13 +427,20 @@ function startRepair(): void {
     if (!okd) return;
     if (state.player.kind === 'usb') stopPlayer();
     state.repairResult = null;
-    return api.repair().then(res => {
-      state.repairResult = { text: res.summary, ok: res.success, at: Date.now() };
-      renderHealth();
-      if (res.needsFormat) askFormat();
-      else toast(res.success ? 'USB repaired' : res.summary, res.success ? 'info' : 'error');
-    });
+    return api.repair().then(r => { if (!r.started) toast(r.error ?? 'Could not start the repair.', 'error'); });
   }).catch(e => toast(errMsg(e), 'error'));
+}
+
+function onUsbOperationResult(op: UsbOperation, res: RepairResult): void {
+  if (op === 'eject') {
+    toast(res.summary, res.success ? 'info' : 'error');
+    return;
+  }
+  state.repairResult = { text: res.summary, ok: res.success, at: Date.now() };
+  renderHealth();
+  if (op === 'repair' && res.needsFormat) { askFormat(); return; }
+  toast(res.success ? (op === 'repair' ? 'USB repaired' : 'USB formatted') : res.summary, res.success ? 'info' : 'error');
+  if (op === 'format' && res.success && res.requeued) showView('queue');
 }
 
 function askFormat(): void {
@@ -435,12 +451,7 @@ function askFormat(): void {
     'Format & restore',
   ).then(okd => {
     if (!okd) return;
-    return api.format().then(res => {
-      state.repairResult = { text: res.summary, ok: res.success, at: Date.now() };
-      renderHealth();
-      toast(res.summary, res.success ? 'info' : 'error');
-      if (res.success && res.requeued) showView('queue');
-    });
+    return api.format().then(r => { if (!r.started) toast(r.error ?? 'Could not start formatting.', 'error'); });
   }).catch(e => toast(errMsg(e), 'error'));
 }
 
@@ -552,7 +563,7 @@ function resultState(r: YoutubeSearchResult): 'queued' | 'on-usb' | 'none' {
   const key = videoKey(r.url);
   if (state.queue.some(i => videoKey(i.youtubeUrl) === key && !['error', 'cancelled', 'complete'].includes(i.status))) return 'queued';
   const b = state.backup.find(x => videoKey(x.youtubeUrl) === key);
-  if (b && state.songs.some(s => s.filename.toLowerCase() === b.filename.toLowerCase())) return 'on-usb';
+  if (b && onUsbSet().has(b.filename.toLowerCase())) return 'on-usb';
   return 'none';
 }
 
@@ -652,7 +663,7 @@ function statusText(i: QueueItem): string {
     case 'pending':     return toolsReady ? 'Waiting…' : 'Waiting for downloader setup…';
     case 'downloading': return `Downloading… ${i.progress}%`;
     case 'converting':  return 'Converting to MP3…';
-    case 'waiting-usb': return i.error ? i.error : state.usb.connected ? 'Ready — copying shortly' : 'Downloaded · plug in your USB to copy it';
+    case 'waiting-usb': return i.error ? i.error : isReady(state.usb) ? 'Ready — copying shortly' : 'Downloaded · plug in your USB to copy it';
     case 'copying':     return `Copying to USB… ${i.progress}%`;
     case 'complete':    return `✓ On your USB${i.usbFilename ? ` as ${i.usbFilename}` : ''}`;
     case 'error':       return i.error ?? 'Failed';
@@ -717,7 +728,7 @@ function renderQueue(): void {
   if (usbFull) {
     notice.hidden = false; notice.className = 'notice warn';
     notice.textContent = 'Your USB is full. Delete some songs from “On my USB” and the rest will be copied automatically.';
-  } else if (waiting.length && !state.usb.connected) {
+  } else if (waiting.length && !isReady(state.usb)) {
     notice.hidden = false; notice.className = 'notice';
     notice.textContent = `${plural(waiting.length, 'song')} downloaded and waiting. Plug in your USB and they’ll be copied automatically.`;
   } else if (state.tools && !state.tools.ready && active.length) {
@@ -750,7 +761,8 @@ function loadBackup(): void {
     });
 }
 
-function onUsbSet(): Set<string> { return new Set(state.songs.map(s => s.filename.toLowerCase())); }
+/** Lower-cased relative paths of songs on the stick (History stores relative paths). */
+function onUsbSet(): Set<string> { return new Set(state.songs.map(s => s.relPath.toLowerCase())); }
 
 function renderBackup(): void {
   const list = el('backup-list');
@@ -759,8 +771,8 @@ function renderBackup(): void {
   const onUsb = onUsbSet();
   const missing = state.backup.filter(b => !onUsb.has(b.filename.toLowerCase()));
   const btn = el<HTMLButtonElement>('restore-all-btn');
-  btn.disabled = !missing.length || !state.usb.connected;
-  btn.textContent = !state.usb.connected ? '⬇ Plug in USB to restore' :
+  btn.disabled = !missing.length || !isReady(state.usb);
+  btn.textContent = !isReady(state.usb) ? '⬇ Plug in USB to restore' :
     missing.length ? `⬇ Put ${plural(missing.length, 'missing song')} back on USB` : '✓ Everything is on your USB';
 
   if (!state.backup.length) {
@@ -772,7 +784,7 @@ function renderBackup(): void {
   if (!rows.length) { list.innerHTML = emptyState('🔎', 'Nothing matches your filter'); return; }
 
   list.innerHTML = rows.map(b => {
-    const there = state.usb.connected && onUsb.has(b.filename.toLowerCase());
+    const there = isReady(state.usb) && onUsb.has(b.filename.toLowerCase());
     return `<div class="row" data-bid="${esc(b.id)}">
       ${b.thumbnail ? `<img class="row-thumb" src="${esc(b.thumbnail)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">` : '<div class="row-thumb"></div>'}
       <div class="row-body">
@@ -780,7 +792,7 @@ function renderBackup(): void {
         <div class="row-meta">Added ${new Date(b.downloadedAt).toLocaleDateString()}</div>
       </div>
       <div class="row-actions">
-        ${state.usb.connected ? `<span class="pill ${there ? 'ok' : ''}">${there ? 'On USB' : 'Not on USB'}</span>` : ''}
+        ${isReady(state.usb) ? `<span class="pill ${there ? 'ok' : ''}">${there ? 'On USB' : 'Not on USB'}</span>` : ''}
         <button class="btn btn-ghost btn-sm" data-action="readd">⬇ Add again</button>
         <button class="btn-icon btn-danger" data-action="forget" title="Remove from history" aria-label="Remove from history">🗑</button>
       </div></div>`;
@@ -819,12 +831,15 @@ function renderToolsUi(): void {
 
   el('tools-list').innerHTML = t.tools.map(x => {
     let pill = '';
-    if (x.status === 'ready') pill = x.updating ? `<span class="pill">Checking…</span>` : `<span class="pill ok">Up to date</span>`;
+    if (x.status === 'updating') pill = `<span class="pill">Checking for updates…</span>`;
+    else if (x.status === 'ready') pill = `<span class="pill ok">Up to date</span>`;
     else if (x.status === 'installing') pill = `<span class="pill">Installing ${x.progress ?? 0}%</span>`;
     else if (x.status === 'error') pill = `<span class="pill err">Problem</span>`;
     else pill = `<span class="pill warn">Not installed</span>`;
     const meta = x.status === 'error' ? esc(x.error) :
-      [x.version ? `Version ${esc(x.version)}` : '', x.source === 'system' ? 'system copy' : x.checkedAt ? `checked ${ago(x.checkedAt)}` : ''].filter(Boolean).join(' · ');
+      [x.version ? `Version ${esc(x.version)}` : '',
+        x.channel === 'nightly' ? 'nightly build (temporary — YouTube broke the stable one; switches back at the next stable release)' : '',
+        x.source === 'system' ? 'system copy' : x.checkedAt ? `checked ${ago(x.checkedAt)}` : ''].filter(Boolean).join(' · ');
     return `<div class="tool-row"><div class="row-body"><div class="row-title">${esc(x.label)}</div><div class="row-meta">${meta}</div></div>${pill}</div>`;
   }).join('');
 }
@@ -921,7 +936,7 @@ function bindEvents(): void {
     const btn = el<HTMLButtonElement>('eject-btn');
     btn.disabled = true;
     api.ejectUsb()
-      .then(r => { if (!r.success) toast(r.error ?? 'Could not eject', 'error'); else toast('USB ejected — safe to unplug'); })
+      .then(r => { if (!r.started) toast(r.error ?? 'Could not eject', 'error'); })
       .catch(e => toast(errMsg(e), 'error'))
       .finally(() => { btn.disabled = false; });
   });
@@ -1025,9 +1040,9 @@ function bindEvents(): void {
     btn.disabled = true;
     el('check-updates-result').textContent = 'Checking…';
     api.checkUpdates()
-      .then(s => { state.tools = s; renderToolsUi(); el('check-updates-result').textContent = 'Everything is up to date.'; })
+      .then(() => { el('check-updates-result').textContent = 'Checking… results appear above.'; })
       .catch(e => { el('check-updates-result').textContent = errMsg(e); })
-      .finally(() => { btn.disabled = false; });
+      .finally(() => { setTimeout(() => { btn.disabled = false; el('check-updates-result').textContent = ''; }, 5000); });
   });
 
   // ── Banners ──

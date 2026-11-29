@@ -73,25 +73,44 @@ describe('USB health check + repair (old-version stick)', () => {
     expect(health.damaged.map(d => [d.relPath, !!d.historyId]).sort()).toEqual([['Half Done.mp3', true], ['Mystery.mp3', false], ['Zeroed.mp3', true]]);
     expect(health.recoverable).toEqual(['FOUND.000/FILE0000.CHK']);
 
-    const requeued: string[] = [];
+    const queued: { historyId: string; replaceRelPath: string }[] = [];
     const res = await repairUsb(drive, health, {
       setStep: () => {},
       redetect: async () => drive,
       recheck: async () => health,
-      requeue: ids => { requeued.push(...ids); return ids.length; },
+      requeueReplacements: items => { queued.push(...items); return items.length; },
     });
     expect(res.success).toBe(true);
-    expect(requeued.sort()).toEqual(['h-Half Done', 'h-Zeroed']);
+    // Damaged songs are NOT deleted up front — fresh copies replace them once safely on the stick.
+    expect(queued.map(q => [q.historyId, q.replaceRelPath]).sort()).toEqual([['h-Half Done', 'Half Done.mp3'], ['h-Zeroed', 'Zeroed.mp3']]);
     const left = readdirSync(root).sort();
-    expect(left).toContain('AC_DC - Thunder.mp3');
-    expect(left).toContain('holiday.jpg');
-    expect(left).toContain('Mystery.mp3');          // not in History → left alone
+    for (const keep of ['AC_DC - Thunder.mp3', 'holiday.jpg', 'Mystery.mp3', 'Half Done.mp3', 'Zeroed.mp3']) expect(left).toContain(keep);
     expect(left).toContain('Recovered song 01.mp3'); // fragment recovered
-    expect(left).not.toContain('Half Done.mp3');
-    expect(left).not.toContain('Zeroed.mp3');
     expect(left).not.toContain('Next.webm.part');
+    expect(left).not.toContain('Half Done.webm');
+    expect(left).not.toContain('AC_DC - Thunder.webp');
     expect(existsSync(join(root, 'FOUND.000', 'FILE0001.CHK'))).toBe(true); // non-audio fragment kept
     expect(res.summary).toMatch(/Mystery\.mp3/);
+  });
+
+  test('never treats audio files or unrelated pictures as junk', async () => {
+    const { root, drive } = stick();
+    writeFileSync(join(root, 'Song.mp3'), goodMp3());
+    writeFileSync(join(root, 'Song.m4a'), Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypM4A '), Buffer.alloc(40_000, 3)]));
+    writeFileSync(join(root, 'Song.jpg'), 'cover I made');
+    writeFileSync(join(root, 'leftover.part'), 'x'); // makes it a "known" stick
+    const songs = await scanAudioFiles(root);
+    const { health } = await checkUsbHealth(drive, songs, 0, [], [], new AbortController().signal);
+    expect(health.junk).toEqual(['leftover.part']); // Song.jpg is not in History → left alone
+  });
+
+  test('two History entries with the same title never claim the same file', async () => {
+    const { root, drive } = stick();
+    writeFileSync(join(root, 'Intro.mp3'), goodMp3());
+    const history = [hist('Intro'), { ...hist('Intro', 'Intro (2).mp3'), id: 'h-Intro-2' }];
+    const songs = await scanAudioFiles(root);
+    const { historyFixes } = await checkUsbHealth(drive, songs, 0, history, [], new AbortController().signal);
+    expect(historyFixes).toEqual([]);
   });
 
   test('a clean stick reports ok and never flags the user’s own files', async () => {

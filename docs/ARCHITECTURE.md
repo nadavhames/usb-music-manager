@@ -62,6 +62,52 @@ those starve Windows' own input, audio and USB-storage threads and make
 everything less smooth. Windows doesn't inherit Above Normal, so it's applied
 to each child, and to grandchildren every few seconds (`proc.ts`).
 
+## State machines (all explicit, all logged)
+
+| Thing | Where | States |
+| --- | --- | --- |
+| The USB stick | `UsbController` (`usbController.ts`) | `absent → ready \| unreadable → ejecting \| repairing \| formatting → absent` |
+| A download | `queue.ts` `TRANSITIONS` | `pending → downloading → converting → waiting-usb → copying → complete`, plus `error` / `cancelled` |
+| A tool | `tools.ts` `ALLOWED` | `missing → installing → ready ⇄ updating`, `installing → error → installing` |
+
+- **Guarded changes.** Every change goes through one function (`setPhase`,
+  `transition`, `setStatus`) that checks the table and logs illegal moves.
+- **No stray flags.** There are no booleans scattered across modules.
+- **Derived UI.** The UI receives the phase plus the current *activity*
+  (`scan | health | copy | delete | cleanup`) and derives everything from those.
+
+### One lock for the stick
+
+Every read or write of the stick goes through `UsbController.withUsb(kind, fn)`,
+a FIFO lock:
+- **One thing at a time.** A scan, the health check, a song copy and a delete
+  never overlap. Flash sticks handle one sequential stream far better than
+  interleaved ones.
+- **No half-copied files.** A scan can never see a file mid-copy.
+- **The health check yields.** It is long and low-priority, so between batches
+  it hands the lock to anything waiting.
+- **Maintenance waits.** Eject, repair and format block new operations at once,
+  then wait for the in-flight copy to finish.
+- **Removal cancels.** Each attached stick has a session `AbortSignal` that
+  fires on removal, so in-flight work stops instead of writing to a vanished
+  drive.
+- **Debounced removal.** A stick has to be missing from two consecutive polls
+  before it counts as removed.
+- **Failed probes don't count.** A failed detection (`detectDrives()` →
+  `null`) is never treated as a removal.
+
+## Error handling
+
+`errors.ts` defines `AppError(code, message, detail)`:
+- **`message`** is short, plain-language and shown to the user.
+- **`code`** (`usb-full`, `usb-absent`, `network`, `video`, `tools-not-ready`,
+  …) is what callers branch on. For example, the queue retries `network`
+  twice, waits on `usb-absent`, and parks an item with a note on `usb-full`.
+- **`detail`** holds raw tool output for logs and the "details" disclosure.
+
+Any other thrown value is a bug: it is logged in full and shown as a generic
+message. RPC handlers never throw; they return `{ success, error }`.
+
 ## USB safety
 
 How v0.0.x could damage sticks:
@@ -79,8 +125,9 @@ Now (`usbWriter.ts`):
 2. The finished MP3 is copied in one sequential pass to
    `name.mp3.umm-partial` in 1 MiB chunks, then fsynced, size-verified and
    renamed into place.
-3. Leftover `*.umm-partial` files and old yt-dlp junk are removed when the
-   stick is plugged in.
+3. Only this app's own `*.umm-partial` files are ever removed automatically,
+   when the stick is plugged in. Anything else (even a `.part` file) could
+   belong to another program and is left alone.
 4. Names are sanitised for FAT32/exFAT and de-duplicated case-insensitively.
 5. Cancelling kills the whole process tree (`taskkill /T`).
 6. **Safely remove** ejects through the Windows Shell. Copying pauses during
@@ -106,16 +153,23 @@ scanned. It detects:
   data, or an MP3 sitting next to the `.webm` it was converted from;
 - song fragments saved by an earlier chkdsk (`FOUND.000\*.CHK` that start with MP3 data).
 
-Only leftovers whose name matches a song on the stick are touched, so the
-user's own files are never flagged. The check also corrects History file
+Leftovers count as junk only on a stick this app has written to, and only
+when their name matches a song in History. Audio files (`.m4a`, `.opus`, …)
+are never junk, and a picture is junk only if it sits next to that song's MP3. The check also corrects History file
 names, because v0.0.x stored the unsanitised title.
 
 `repair.ts` (one click; one Windows permission prompt if needed):
 1. Runs `chkdsk X: /f /x` elevated, answering "yes" to keep lost data as `.CHK` files.
 2. Removes the leftovers.
 3. Renames recovered MP3 fragments to "Recovered song NN.mp3".
-4. Deletes damaged songs that are in History and queues them for re-download.
-   Damaged songs that aren't in History are left untouched and listed.
+4. Queues fresh downloads for damaged songs that are in History. Nothing is
+   deleted up front: each new copy is written and verified, and only then
+   replaces the damaged file under the same name and folder. A song whose video
+   has gone from YouTube is never lost. Damaged songs that aren't in History
+   are left untouched and listed.
+
+Repair re-scans and re-checks the stick while holding the lock, so it never
+acts on an old report.
 5. Last resort, only if Windows can't repair the file system and only after
    explicit confirmation: format (FAT32 up to 32 GB, exFAT above that), then
    queue everything in History.
@@ -124,10 +178,17 @@ names, because v0.0.x stored the unsanitised title.
 
 | Tool | Source | Update check |
 | --- | --- | --- |
-| yt-dlp | `yt-dlp_win.zip` (onedir), `SHA2-256SUMS` | startup, every 3–6 h, and immediately when a download fails with a "YouTube changed" error (then the download is retried) |
+| yt-dlp | `yt-dlp_win.zip` (onedir), `SHA2-256SUMS` | every launch, hourly, before each batch of downloads (if the last check is over an hour old), and immediately when a download fails with a "YouTube changed" error (the download is then retried) |
 | ffmpeg | `yt-dlp/FFmpeg-Builds` gpl-shared, `checksums.sha256` | every 30 days |
 | Node.js | latest LTS from nodejs.org, `SHASUMS256.txt` | every 7 days |
 
+- **Stable vs. nightly:** if the newest *stable* yt-dlp is the one failing,
+  the app switches to yt-dlp's nightly builds, where fixes land first. It
+  records which stable release was broken and switches back automatically as
+  soon as a newer stable release is published.
+- **Startup speed:** none of these checks block startup. Tool state is read
+  from `tools.json` without spawning anything, and the first check runs 1.5 s
+  after the window is up.
 - **Why Node.js:** since late 2025, yt-dlp needs a JavaScript runtime for
   YouTube. Deno is out by request. yt-dlp's Bun support is deprecated and capped
   at 1.3.14. Node has no upper version limit, sandboxes the scripts it runs,

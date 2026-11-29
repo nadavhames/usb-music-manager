@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { friendlyError, formatDuration, isUrl } from '../src/bun/ytdlp';
+import { friendlyError, formatDuration, isUrl, classifyFailure, assertSafeUrl } from '../src/bun/ytdlp';
 import { looksLikeStaleYtdlp } from '../src/bun/tools';
 import { videoKey } from '../src/bun/data';
 
@@ -37,5 +37,18 @@ describe('helpers', () => {
     expect(isUrl('https://youtube.com/playlist?list=x')).toBe(true);
     expect(isUrl('youtu.be/abc')).toBe(true);
     expect(isUrl('daft punk')).toBe(false);
+  });
+});
+
+describe('classifyFailure / assertSafeUrl', () => {
+  test('error codes drive retry behaviour', () => {
+    expect(classifyFailure('urlopen error timed out').code).toBe('network');
+    expect(classifyFailure('ERROR: Private video').code).toBe('video');
+    expect(classifyFailure('ERROR: x').detail).toBe('ERROR: x');
+  });
+  test('only http(s) links reach yt-dlp', () => {
+    expect(assertSafeUrl('https://youtu.be/abc')).toBe('https://youtu.be/abc');
+    expect(() => assertSafeUrl('--exec=calc')).toThrow();
+    expect(() => assertSafeUrl('file:///C:/Windows')).toThrow();
   });
 });
