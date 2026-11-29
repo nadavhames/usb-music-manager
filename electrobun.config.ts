@@ -5,7 +5,7 @@ export default {
 		name: "usb-music-manager",
 		identifier: "usbmusicmanager.electrobun.dev",
 		version: "0.1.0",
-		description: "Download music from YouTube straight onto a USB stick.",
+		description: "Find music on YouTube and put it on a USB MP3 player.",
 	},
 	build: {
 		// Bun is Electrobun's default, best-tested main-process runtime and the

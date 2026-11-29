@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - 'v*'
+  # Pull requests run the same Windows release build (tests + build:stable)
+  # without publishing anything, so a merge is known to release cleanly.
+  pull_request:
+    branches: [master]
 
 permissions:
   contents: write
@@ -54,7 +58,12 @@ jobs:
           USB_MUSIC_REPORT_KEY: ${{ secrets.USB_MUSIC_REPORT_KEY }}
         run: bun run build:${{ steps.build-env.outputs.env }}
 
+      - name: List release files
+        shell: pwsh
+        run: Get-ChildItem artifacts | Format-Table Name, Length -AutoSize | Out-String -Width 200
+
       - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
