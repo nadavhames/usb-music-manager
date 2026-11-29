@@ -19,7 +19,8 @@
 
 import { open, readdir } from 'fs/promises';
 import { join, extname, basename } from 'path';
-import type { BackupSong, Song, UsbHealth, DamagedSong } from '../shared/types';
+import { id3v2Size, mergeTags, parseId3v1, parseId3v2 } from './id3';
+import type { BackupSong, Song, UsbHealth, DamagedSong, SongTags } from '../shared/types';
 import type { DriveInternal } from './usb';
 import { sanitizeFilename, PARTIAL_SUFFIX } from './usbWriter';
 
@@ -67,43 +68,58 @@ const isReadError = (reason: string) => READ_ERROR.test(reason);
 
 /** Returns a reason string if the file looks broken, else null. */
 export async function checkAudioFile(path: string, size: number): Promise<string | null> {
-  if (size === 0) return 'the file is empty';
-  if (size < 16 * 1024) return 'the file is too small to be a song';
+  return (await inspectAudioFile(path, size)).reason;
+}
+
+/** Text frames are near the start of the tag; never read more than this looking for them. */
+const MAX_TAG_READ = 64 * 1024;
+
+/**
+ * Check a song file and read its tags in the same pass. The tags come from
+ * bytes the check reads anyway (the first 4 KB and the last 16 KB); only an
+ * MP3 whose tag puts a big picture before the text gets one more read.
+ */
+export async function inspectAudioFile(path: string, size: number): Promise<{ reason: string | null; tags?: SongTags }> {
+  if (size === 0) return { reason: 'the file is empty' };
+  if (size < 16 * 1024) return { reason: 'the file is too small to be a song' };
   let fh;
-  try { fh = await open(path, 'r'); } catch { return 'the file can’t be opened'; }
+  try { fh = await open(path, 'r'); } catch { return { reason: 'the file can’t be opened' }; }
   try {
     const head = await readAt(fh, 0, 4096);
-    if (head.length < 16) return 'the file can’t be read';
-    if (allZero(head)) return 'the file has no music in it';
+    if (head.length < 16) return { reason: 'the file can’t be read' };
+    if (allZero(head)) return { reason: 'the file has no music in it' };
 
     const ext = extname(path).toLowerCase();
+    let v2: SongTags | null = null;
     if (ext === '.mp3') {
-      let audioStart = 0;
-      if (head.toString('latin1', 0, 3) === 'ID3') {
-        const tagSize = ((head[6]! & 0x7f) << 21) | ((head[7]! & 0x7f) << 14) | ((head[8]! & 0x7f) << 7) | (head[9]! & 0x7f);
-        audioStart = 10 + tagSize + ((head[5]! & 0x10) ? 10 : 0);
-        if (audioStart + 1024 > size) return 'the music is missing (the copy was interrupted)';
+      const audioStart = id3v2Size(head);
+      if (audioStart && audioStart + 1024 > size) return { reason: 'the music is missing (the copy was interrupted)' };
+      if (audioStart) {
+        v2 = parseId3v2(head);
+        if (audioStart > head.length && !(v2?.title && v2.artist && v2.album)) {
+          v2 = parseId3v2(await readAt(fh, 0, Math.min(audioStart, MAX_TAG_READ)));
+        }
       }
       const audio = audioStart === 0 ? head : await readAt(fh, audioStart, 4096);
-      if (!hasMp3Sync(audio)) return 'not a valid MP3 (damaged or incomplete)';
-    } else if (ext === '.flac' && head.toString('latin1', 0, 4) !== 'fLaC') return 'not a valid FLAC file';
-    else if ((ext === '.ogg' || ext === '.opus') && head.toString('latin1', 0, 4) !== 'OggS') return 'not a valid Ogg file';
-    else if (ext === '.wav' && head.toString('latin1', 0, 4) !== 'RIFF') return 'not a valid WAV file';
-    else if (ext === '.m4a' && head.toString('latin1', 4, 8) !== 'ftyp') return 'not a valid M4A file';
+      if (!hasMp3Sync(audio)) return { reason: 'not a valid MP3 (damaged or incomplete)' };
+    } else if (ext === '.flac' && head.toString('latin1', 0, 4) !== 'fLaC') return { reason: 'not a valid FLAC file' };
+    else if ((ext === '.ogg' || ext === '.opus') && head.toString('latin1', 0, 4) !== 'OggS') return { reason: 'not a valid Ogg file' };
+    else if (ext === '.wav' && head.toString('latin1', 0, 4) !== 'RIFF') return { reason: 'not a valid WAV file' };
+    else if (ext === '.m4a' && head.toString('latin1', 4, 8) !== 'ftyp') return { reason: 'not a valid M4A file' };
 
     // Data never flushed to the stick before it was pulled reads back as zeros.
     // (Skipped for WAV: uncompressed digital silence is legitimately zeros.)
-    if (ext === '.wav') return null;
+    if (ext === '.wav') return { reason: null };
     const tailLen = Math.min(16 * 1024, size);
     const tail = await readAt(fh, size - tailLen, tailLen);
-    if (allZero(tail)) return 'the end of the song is missing (the USB was removed during a copy)';
+    if (allZero(tail)) return { reason: 'the end of the song is missing (the USB was removed during a copy)' };
     if (size > 256 * 1024) {
       const mid = await readAt(fh, Math.floor(size / 2), 8192);
-      if (allZero(mid)) return 'part of the song is missing (the USB’s file system is damaged)';
+      if (allZero(mid)) return { reason: 'part of the song is missing (the USB’s file system is damaged)' };
     }
-    return null;
+    return { reason: null, tags: ext === '.mp3' ? mergeTags(v2, parseId3v1(tail)) : undefined };
   } catch {
-    return 'read error (the USB may be damaged)';
+    return { reason: 'read error (the USB may be damaged)' };
   } finally {
     await fh.close().catch(() => {});
   }
@@ -118,7 +134,30 @@ export async function checkAudioFile(path: string, size: number): Promise<string
  * whose size and modified time are unchanged isn't read again — re-plugging
  * a big stick costs a directory scan instead of thousands of reads.
  */
-export type FileVerdicts = Record<string, { size: number; mtimeMs: number; reason: string | null }>;
+export type FileVerdicts = Record<string, FileVerdict>;
+export interface FileVerdict {
+  size: number;
+  mtimeMs: number;
+  reason: string | null;
+  tags?: SongTags;
+  /** 2 = tags were read too (verdicts from before tag reading are re-read once). */
+  v?: number;
+}
+export const VERDICT_VERSION = 2;
+
+/** A cached verdict that still describes this file. */
+export function freshVerdict(cached: FileVerdicts, s: Song): FileVerdict | undefined {
+  const prev = cached[s.relPath.toLowerCase()];
+  return prev && prev.size === s.size && prev.mtimeMs === s.mtimeMs && prev.v === VERDICT_VERSION ? prev : undefined;
+}
+
+/** Songs with the tags known for them (a new array; songs without a fresh verdict keep their tags). */
+export function withTags(songs: Song[], verdicts: FileVerdicts): Song[] {
+  return songs.map(s => {
+    const v = freshVerdict(verdicts, s);
+    return v ? { ...s, tags: v.tags } : s;
+  });
+}
 
 export interface HealthResult {
   health: UsbHealth;
@@ -213,12 +252,10 @@ export async function checkUsbHealth(
     const batch = songs.slice(i, i + CONC);
     const reasons = await Promise.all(batch.map(async s => {
       const key = s.relPath.toLowerCase();
-      const prev = cached[key];
-      const r = prev && prev.size === s.size && prev.mtimeMs === s.mtimeMs
-        ? prev.reason
-        : await checkAudioFile(join(root, s.relPath), s.size);
+      const prev = freshVerdict(cached, s);
+      const { reason: r, tags } = prev ?? await inspectAudioFile(join(root, s.relPath), s.size);
       // Read errors are not a property of the file — don't remember them.
-      if (!r || !isReadError(r)) verdicts[key] = { size: s.size, mtimeMs: s.mtimeMs, reason: r };
+      if (!r || !isReadError(r)) verdicts[key] = { size: s.size, mtimeMs: s.mtimeMs, reason: r, tags, v: VERDICT_VERSION };
       if (r) return r;
       // Its .webm source is still there: conversion may have been cut short.
       // Only flagged when we can re-download it, and repair replaces it only

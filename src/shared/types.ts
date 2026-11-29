@@ -4,6 +4,9 @@ import type { RPCSchema } from 'electrobun/bun';
 // Domain models
 // --------------------------------------------------------------------------
 
+/** Tags read from the file itself (ID3), when it has them. */
+export interface SongTags { title?: string; artist?: string; album?: string }
+
 export interface Song {
   id: string;
   filename: string;
@@ -13,6 +16,8 @@ export interface Song {
   title: string;
   /** Last-modified time (≈ when it was put on the stick). */
   mtimeMs: number;
+  /** From the file's ID3 tags; filled in by the health check (cached per file). */
+  tags?: SongTags;
 }
 
 /**
