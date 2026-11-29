@@ -134,6 +134,25 @@ Now (`usbWriter.ts`):
    eject or repair.
 7. Drives are identified by volume serial, so a changed drive letter doesn't matter.
 
+### Checked against Microsoft's documentation
+
+| Fact (source) | What we do because of it |
+| --- | --- |
+| Since Windows 10 1809, USB storage defaults to **Quick removal**: no write caching, so unplugging without "Safely remove" is supported. Users can switch a device to **Better performance**, which caches writes and *requires* Safely Remove ([removal policy][policy]). | Never rely on the policy. Every copy is flushed with FlushFileBuffers (Bun's `sync()` on Windows) before it's renamed into place. "Safely remove" is offered for Better-performance sticks. |
+| "File system metadata is always cached. To store any metadata changes to disk, the file must either be flushed or be opened with FILE_FLAG_WRITE_THROUGH" ([file caching][caching]). The lazy writer flushes roughly once a second. | After the rename we reopen the song and flush again, so its directory entry and FAT chain reach the stick too. Without this, a quick unplug right after "done" could lose the rename. |
+| FlushFileBuffers needs a writable handle and is "inefficient when used after every write" ([FlushFileBuffers][ffb]). | One flush per song, after a sequential copy in 1 MiB chunks; never per chunk. |
+| MoveFileEx documents no atomicity guarantee ([MoveFileEx][move]). | We don't depend on one. The `.umm-partial` file is complete and verified before the rename, so a cut mid-rename leaves either the partial (cleaned up next time) or the finished song, never a half-written `.mp3`. |
+| chkdsk needs admin. `/f` fixes errors and needs a lock; `/x` dismounts first and invalidates open handles. On FAT it asks "Convert lost chains to files?", and Y saves them as `File<nnnn>.chk` in the root. "Repairs on FAT file systems usually change a disk's file allocation table and sometimes cause a loss of data." `/r` reads every sector and adds wear. Exit codes 0–2 mean OK, 3 means failure ([chkdsk][chkdsk]). | We elevate once (UAC), use `/f /x`, and pipe "Y" so lost data is kept. Fragments are recovered from both the root (`FILEnnnn.CHK`) and `FOUND.nnn\`. We never use `/r`. The USB lock is held so nothing of ours has a file open, and the repair dialog says chkdsk changes the file system. |
+| `CM_Request_Device_Eject` is the documented eject API: it reports *who* vetoes and doesn't need admin interactively ([CM_Request_Device_Eject][eject]). | **Not used yet.** It needs SetupAPI device enumeration through FFI, and a struct-layout mistake there crashes the whole app (FFI can't catch it). That can't be tested from Linux. We use the Shell "Eject" verb, which is exactly what Explorer's Eject does, and confirm by watching the volume disappear. Switching is worthwhile once there's a Windows test machine. |
+| FAT16 (sticks ≤ 2 GB) root folders hold 512 entries, and each long file name uses several. FAT32 files max out at 4 GB. | On FAT16, songs go into `Music\`. `EFBIG` is reported as "too big for FAT32", not as "USB full". |
+
+[policy]: https://learn.microsoft.com/en-us/windows/client-management/change-default-removal-policy-external-storage-media
+[caching]: https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching
+[ffb]: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers
+[move]: https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw
+[chkdsk]: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/chkdsk
+[eject]: https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_request_device_ejectw
+
 ### Detecting sticks that v0.0.x couldn't see
 
 - **USB disks that report as fixed.** They're found via
@@ -173,6 +192,38 @@ acts on an old report.
 5. Last resort, only if Windows can't repair the file system and only after
    explicit confirmation: format (FAT32 up to 32 GB, exFAT above that), then
    queue everything in History.
+
+## Playback
+
+**Songs on the stick** play straight from the USB. The `<audio>` element
+streams from a tiny 127.0.0.1 server inside the main process (`index.ts`):
+- **Locked down.** It uses a random token, serves only audio files inside the
+  current stick, and supports `Range` (seeking).
+- **No disk cache.** `Cache-Control: no-store` stops WebView2 copying songs
+  into its disk cache.
+- **Handles released.** Stopping playback clears `src`, so no file handle
+  blocks "Safely remove".
+
+Why a local server: WebView2 documents a [known slowness][wv2local] for media
+loaded through virtual-host mapping. `file://` can't be used from the app's
+page, and the documented request-interception route adds a cross-process hop
+per request. Electrobun doesn't expose the first two anyway.
+
+**YouTube previews** (before a song is downloaded) take one `yt-dlp -j` run
+(metadata only):
+- **Fast to start.** It picks YouTube's 128 kbit/s AAC stream (format 140) over
+  plain HTTPS. HLS can't play in `<audio>`.
+- **Proxied with headers.** Playback goes through the same local server, which
+  adds the HTTP headers yt-dlp negotiated. Stream URLs from the YouTube clients
+  yt-dlp uses often refuse requests without them. `Range` is passed through,
+  nothing is stored, and it costs about 16 KB/s of copying.
+- **Reused for the download.** The metadata is kept for an hour. If the user
+  adds the previewed song, the download uses `--load-info-json` and skips a
+  second YouTube extraction: several seconds of CPU per song on a slow PC.
+  yt-dlp doesn't document feeding `-j` output into `--load-info-json` (common
+  practice, but undocumented), so any failure falls back to a normal extraction.
+
+[wv2local]: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/working-with-local-content
 
 ## Managed tools (`tools.ts`)
 

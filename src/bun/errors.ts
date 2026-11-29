@@ -44,7 +44,8 @@ export function usbFsError(e: unknown): AppError {
   const code = (e as NodeJS.ErrnoException)?.code;
   const detail = e instanceof Error ? `${code ?? ''} ${e.message}`.trim() : String(e);
   switch (code) {
-    case 'ENOSPC': return new AppError('usb-full', 'The USB is full.', detail);
+    case 'ENOSPC': return new AppError('usb-full', 'The USB is full (or its folder can’t hold more files).', detail);
+    case 'EFBIG': return new AppError('usb-io', 'This song is too big for the USB’s file system (FAT32 allows at most 4 GB per file).', detail);
     case 'ENOENT': case 'ENODEV': case 'ENXIO': case 'ENOTDIR':
       return new AppError('usb-absent', 'The USB was removed. Plug it back in and the app will carry on.', detail);
     case 'EROFS': case 'EACCES': case 'EPERM':

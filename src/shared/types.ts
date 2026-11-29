@@ -198,7 +198,8 @@ export type AppRPC = {
       formatUsb:            { params: Empty; response: Started };
       // YouTube
       searchYoutube:        { params: { query: string }; response: { results: YoutubeSearchResult[]; error?: string } };
-      getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { url: string; error?: string } };
+      /** Resolves the stream; `path` is then played via the local server. */
+      getYoutubePreviewUrl: { params: { youtubeUrl: string }; response: { path?: string; error?: string } };
       // Queue
       addToQueue:           { params: { items: { url: string; title: string; thumbnail?: string }[] }; response: { added: number; skipped: number } };
       cancelQueueItem:      { params: { id: string }; response: Ok };

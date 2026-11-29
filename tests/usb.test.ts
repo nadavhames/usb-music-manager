@@ -82,6 +82,13 @@ describe('copyToUsb', () => {
     expect(rel).toBe('Rock/Broken.mp3');
     expect(statSync(join(root, 'Rock', 'Broken.mp3')).size).toBe(100_000);
   });
+  test('FAT16 sticks get songs in a Music folder (root holds only 512 entries)', async () => {
+    const src = mkdtempSync(join(tmpdir(), 'umm-src-'));
+    const root = mkdtempSync(join(tmpdir(), 'umm-dst-'));
+    writeFileSync(join(src, 'a.mp3'), Buffer.alloc(1000, 2));
+    const rel = await copyToUsb({ src: join(src, 'a.mp3'), drive: { ...drive(root), fsType: 'FAT' }, title: 'Old Stick', signal: new AbortController().signal, onProgress: () => {} });
+    expect(rel).toBe('Music/Old Stick.mp3');
+  });
   test('cancel mid-copy leaves nothing behind', async () => {
     const src = mkdtempSync(join(tmpdir(), 'umm-src-'));
     const root = mkdtempSync(join(tmpdir(), 'umm-dst-'));
