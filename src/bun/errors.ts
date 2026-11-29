@@ -45,18 +45,34 @@ export type ErrorReason =
   | 'private' | 'age' | 'removed' | 'members' | 'live' | 'geo' | 'no-audio' | 'unsupported-url'
   | 'pc-disk-full' | 'fat32-4gb' | 'tool-vanished';
 
-export const isCode = (e: unknown, code: ErrorCode): e is AppError => e instanceof AppError && e.code === code;
+/** Is `e` an AppError with one of these codes? */
+export const isCode = (e: unknown, ...codes: ErrorCode[]): e is AppError => e instanceof AppError && codes.includes(e.code);
+
+/** The code callers and the UI branch on; anything that isn't an AppError is 'internal'. */
+export const errorCode = (e: unknown): ErrorCode => (e instanceof AppError ? e.code : 'internal');
+
+/** The errno code of a Node/Bun system error (ENOENT, EPERM…), if it is one. */
+export function errnoCode(e: unknown): string | undefined {
+  if (e instanceof AppError || typeof e !== 'object' || e === null) return undefined;
+  const code = (e as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+export const cancelledError = (message = 'Cancelled.') => new AppError('cancelled', message);
+
+export const usbRemovedError = (detail?: string) =>
+  new AppError('usb-absent', 'The USB was removed. Plug it back in and the app will carry on.', detail);
 
 /** Map a Node/Bun fs error from an operation on the USB to an AppError. */
 export function usbFsError(e: unknown): AppError {
   if (e instanceof AppError) return e;
-  const code = (e as NodeJS.ErrnoException)?.code;
+  const code = errnoCode(e);
   const detail = e instanceof Error ? `${code ?? ''} ${e.message}`.trim() : String(e);
   switch (code) {
     case 'ENOSPC': return new AppError('usb-full', 'The USB is full (or its folder can’t hold more files).', detail);
     case 'EFBIG': return new AppError('usb-io', 'This song is too big for the USB’s file system (FAT32 allows at most 4 GB per file).', detail, 'fat32-4gb');
     case 'ENOENT': case 'ENODEV': case 'ENXIO': case 'ENOTDIR':
-      return new AppError('usb-absent', 'The USB was removed. Plug it back in and the app will carry on.', detail);
+      return usbRemovedError(detail);
     case 'EROFS': case 'EACCES': case 'EPERM':
       return new AppError('usb-readonly', 'The USB is write-protected (check the lock switch on the stick).', detail);
     case 'EIO':

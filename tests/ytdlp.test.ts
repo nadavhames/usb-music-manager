@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { friendlyError, formatDuration, isUrl, classifyFailure, assertSafeUrl } from '../src/bun/ytdlp';
+import { formatDuration, classifyFailure } from '../src/bun/ytdlp';
 import { looksLikeStaleYtdlp } from '../src/bun/tools';
-import { videoKey } from '../src/bun/data';
+import { assertSafeUrl, isUrl, videoKey } from '../src/bun/links';
+
+const friendlyError = (stderr: string) => classifyFailure(stderr).message;
 
 describe('friendlyError', () => {
   test('maps common yt-dlp failures to plain language', () => {

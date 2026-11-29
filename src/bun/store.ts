@@ -23,6 +23,7 @@ import {
   renameSync, unlinkSync, writeSync,
 } from 'fs';
 import { dirname } from 'path';
+import { errnoCode } from './errors';
 
 export type Normalizer<T> = (raw: unknown) => T | null;
 
@@ -32,7 +33,7 @@ export class JsonStore<T> {
   private value: T;
   private dirty = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  /** True when the value came from defaults because nothing usable was on disk. */
+  /** Where the value came from at startup; 'backup' means the main file was damaged. */
   readonly recoveredFrom: 'main' | 'backup' | 'defaults';
 
   constructor(
@@ -98,16 +99,19 @@ export function flushAllStores(): void {
 }
 
 // --------------------------------------------------------------------------
-// Low-level helpers (exported for tests)
+// Low-level helpers
 // --------------------------------------------------------------------------
+
+/** JSON.parse that tolerates the BOM Notepad adds when someone hand-edits a file. */
+export function parseJson(text: string): unknown {
+  return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+}
 
 function tryRead<T>(file: string, normalize: Normalizer<T>):
   { ok: true; value: T; exists: true } | { ok: false; exists: boolean } {
   if (!existsSync(file)) return { ok: false, exists: false };
   try {
-    let text = readFileSync(file, 'utf-8');
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // BOM from hand-edits in Notepad
-    const value = normalize(JSON.parse(text));
+    const value = normalize(parseJson(readFileSync(file, 'utf-8')));
     if (value === null) return { ok: false, exists: true };
     return { ok: true, value, exists: true };
   } catch {
@@ -156,7 +160,7 @@ function renameRetry(from: string, to: string): void {
       return;
     } catch (e) {
       lastErr = e;
-      const code = (e as NodeJS.ErrnoException).code;
+      const code = errnoCode(e);
       if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break;
       Bun.sleepSync(20 * (i + 1));
     }

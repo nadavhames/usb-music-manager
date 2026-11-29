@@ -23,9 +23,10 @@ import { open, rename, stat, unlink, readdir, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join, extname, resolve, sep, dirname, basename } from 'path';
 import { IS_WIN } from './paths';
-import { runProcess } from './proc';
-import { AppError, usbFsError } from './errors';
+import { runPowerShell, runProcess } from './proc';
+import { AppError, cancelledError, usbFsError } from './errors';
 import { AUDIO_EXTENSIONS, detectDrives, type DriveInternal } from './usb';
+import { waitUntil } from './retry';
 
 export const PARTIAL_SUFFIX = '.umm-partial';
 const SAFETY_MARGIN = 2 * 1024 * 1024; // keep FAT/exFAT metadata headroom
@@ -121,19 +122,19 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
   const input = await open(src, 'r');
   let output: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    try { output = await open(tmpPath, 'w'); } catch (e) { throw usbFsError(e); }
+    output = await open(tmpPath, 'w');
 
     // 1 MiB chunks: large sequential writes are what flash controllers like.
     const buf = Buffer.allocUnsafe(1024 * 1024);
     let done = 0;
     let lastPct = -1;
     while (done < size) {
-      if (signal.aborted) throw new AppError('cancelled', 'Cancelled.');
+      if (signal.aborted) throw cancelledError();
       const { bytesRead } = await input.read(buf, 0, buf.length, done);
       if (bytesRead === 0) break;
       let off = 0;
       while (off < bytesRead) {
-        const { bytesWritten } = await output.write(buf, off, bytesRead - off).catch(e => { throw usbFsError(e); });
+        const { bytesWritten } = await output.write(buf, off, bytesRead - off);
         off += bytesWritten;
       }
       done += bytesRead;
@@ -141,15 +142,15 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
       if (pct !== lastPct) { lastPct = pct; onProgress(pct); }
     }
     // Make sure the bytes are on the stick, not in a cache, before renaming.
-    await output.sync().catch(e => { throw usbFsError(e); });
+    await output.sync();
     await output.close();
     output = null;
 
-    const written = (await stat(tmpPath).catch(e => { throw usbFsError(e); })).size;
+    const written = (await stat(tmpPath)).size;
     if (written !== size) throw new AppError('usb-io', 'Copy verification failed — the USB may be damaged. Try “Repair USB”.', `${written} of ${size} bytes`);
 
     // Last moment a cancel is honoured: after the rename the song is on the stick.
-    if (signal.aborted) throw new AppError('cancelled', 'Cancelled.');
+    if (signal.aborted) throw cancelledError();
     let finalPath = join(dir, finalName);
     if (replacing) {
       // New copy is safe on the stick; only now remove the damaged one.
@@ -159,10 +160,11 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
       // Damaged file couldn't be removed, or something else took the name meanwhile.
       finalPath = join(dir, await uniqueTarget(dir, `${basename(finalName, extname(finalName))} (new)`));
     }
-    await rename(tmpPath, finalPath).catch(e => { throw usbFsError(e); });
+    await rename(tmpPath, finalPath);
     await flushMetadata(finalPath, dir);
     return relativeOnDrive(root, finalPath);
   } catch (e) {
+    // Reported in USB terms: once the local source is open, failures come from the stick.
     try { await output?.close(); } catch { /* ignore */ }
     try { await unlink(tmpPath); } catch { /* stick may be gone */ }
     throw usbFsError(e);
@@ -250,22 +252,22 @@ export async function ejectDrive(drive: DriveInternal): Promise<void> {
   if (IS_WIN) {
     const letter = drive.path.slice(0, 2); // "E:"
     // Shell "Eject" verb — same as Explorer's right-click → Eject.
-    const script = `$d=(New-Object -ComObject Shell.Application).Namespace(17).ParseName('${letter}'); if($d){$d.InvokeVerb('Eject')}`;
-    await runProcess(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs: 20_000, boost: false });
+    await runPowerShell(`$d=(New-Object -ComObject Shell.Application).Namespace(17).ParseName('${letter}'); if($d){$d.InvokeVerb('Eject')}`, 20_000);
   } else if (drive.device) {
-    const r = await runProcess(['udisksctl', 'unmount', '-b', drive.device], { timeoutMs: 20_000 });
+    // udisksctl needs no root; plain umount is the fallback where udisks isn't installed.
+    const tryRun = (cmd: string[]) => runProcess(cmd, { timeoutMs: 20_000 }).catch(e => ({ code: -1, stderrTail: String(e) }));
+    const r = await tryRun(['udisksctl', 'unmount', '-b', drive.device]);
     if (r.code !== 0) {
-      const u = await runProcess(['umount', drive.path], { timeoutMs: 20_000 });
+      const u = await tryRun(['umount', drive.path]);
       if (u.code !== 0) throw new AppError('usb-busy', 'Couldn’t eject — close any program using the USB and try again.', r.stderrTail + u.stderrTail);
     }
-    void runProcess(['udisksctl', 'power-off', '-b', drive.device], { timeoutMs: 20_000 });
+    void tryRun(['udisksctl', 'power-off', '-b', drive.device]);
   }
 
-  // Wait for the volume to actually disappear.
-  for (let i = 0; i < 20; i++) {
-    await Bun.sleep(500);
+  // The eject request returns before Windows has finished: wait for the volume to disappear.
+  const gone = await waitUntil(async () => {
     const now = await detectDrives();
-    if (now && !now.some(d => d.id === drive.id)) return;
-  }
-  throw new AppError('usb-busy', 'Windows couldn’t eject the USB — close any program or window using it (e.g. File Explorer) and try again.');
+    return !!now && !now.some(d => d.id === drive.id);
+  }, 10_000, 500);
+  if (!gone) throw new AppError('usb-busy', 'Windows couldn’t eject the USB — close any program or window using it (e.g. File Explorer) and try again.');
 }

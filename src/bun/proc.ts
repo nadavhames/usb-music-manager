@@ -41,7 +41,7 @@ export interface RunResult {
   killed: boolean;
 }
 
-
+/** Spawn `cmd`, stream its output, and resolve when it exits. Rejects only if it can't be started. */
 export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<RunResult> {
   const proc = Bun.spawn(cmd, {
     stdout: 'pipe',
@@ -52,7 +52,7 @@ export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<
     windowsHide: true,
   });
 
-  const boostTimers: ReturnType<typeof setInterval>[] = [];
+  let boostTimer: ReturnType<typeof setInterval> | null = null;
   if (IS_WIN) {
     // The job makes the whole tree die with us and run Above Normal. The
     // power-throttling opt-out is per process and not covered by the job, so
@@ -63,7 +63,7 @@ export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<
       const done = new Set<number>();
       const touch = (p: number) => { if (!done.has(p)) { done.add(p); boostPid(p, !inJob); } };
       touch(proc.pid);
-      boostTimers.push(setInterval(() => { for (const p of descendantPids(proc.pid)) touch(p); }, 3000));
+      boostTimer = setInterval(() => { for (const p of descendantPids(proc.pid)) touch(p); }, 3000);
     }
   }
 
@@ -74,12 +74,10 @@ export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<
     killTree(proc.pid, () => proc.kill());
   };
 
-  const onAbort = () => kill();
   if (opts.signal?.aborted) kill();
-  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  opts.signal?.addEventListener('abort', kill, { once: true });
 
-  const timers: ReturnType<typeof setTimeout>[] = [];
-  if (opts.timeoutMs) timers.push(setTimeout(kill, opts.timeoutMs));
+  const timeout = opts.timeoutMs ? setTimeout(kill, opts.timeoutMs) : null;
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const bump = () => {
@@ -123,11 +121,19 @@ export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<
     const code = await proc.exited;
     return { code, stdout, stderrTail, killed };
   } finally {
-    for (const t of timers) clearTimeout(t);
-    for (const t of boostTimers) clearInterval(t);
+    if (timeout) clearTimeout(timeout);
     if (idleTimer) clearTimeout(idleTimer);
-    opts.signal?.removeEventListener('abort', onAbort);
+    if (boostTimer) clearInterval(boostTimer);
+    opts.signal?.removeEventListener('abort', kill);
   }
+}
+
+/**
+ * Run a short PowerShell command (no profile, no prompts). Not boosted: these
+ * are housekeeping (drive queries, eject, the UAC launcher), not the user's work.
+ */
+export function runPowerShell(script: string, timeoutMs: number): Promise<RunResult> {
+  return runProcess(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs, boost: false });
 }
 
 /** Iterate a ReadableStream (typed explicitly; DOM lib typings lack asyncIterator). */
@@ -144,7 +150,7 @@ export async function* chunks(stream: ReadableStream<Uint8Array>): AsyncGenerato
   }
 }
 
-
+/** The last ERROR line of a tool's output, else its last line (for messages and logs). */
 export function lastMeaningfulLine(text: string): string {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const err = [...lines].reverse().find(l => /^ERROR[:\s]/i.test(l));

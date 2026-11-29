@@ -41,6 +41,7 @@ import { extractZip } from './zip';
 import { runProcess, findOnPath, chunks } from './proc';
 import { recordIncident } from './incidents';
 import { AppError } from './errors';
+import { Backoff } from './retry';
 
 type Channel = 'stable' | 'nightly';
 const HOUR = 3_600_000;
@@ -375,24 +376,30 @@ async function install(spec: ToolSpec, asset: Asset, onProgress: (pct: number) =
     const staging = `${dir}.unpacking`;
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(staging, { recursive: true });
-    if (asset.kind === 'zip') {
-      await extractZip(archive, staging, spec.pick);
-    } else {
-      const res = await runProcess(['tar', '-xJf', archive, '-C', staging, '--strip-components=2', '--wildcards', ...(asset.tarMembers ?? [])]);
-      if (res.code !== 0) throw new Error(`Could not unpack ${spec.name}: ${res.stderrTail.slice(-200)}`);
+    try {
+      if (asset.kind === 'zip') {
+        await extractZip(archive, staging, spec.pick);
+      } else {
+        const res = await runProcess(['tar', '-xJf', archive, '-C', staging, '--strip-components=2', '--wildcards', ...(asset.tarMembers ?? [])]);
+        if (res.code !== 0) throw new Error(`Could not unpack ${spec.name}: ${res.stderrTail.slice(-200)}`);
+      }
+      if (!existsSync(join(staging, spec.exeRel))) throw new Error(`${spec.exeRel} missing from the downloaded archive`);
+
+      // Smoke-test BEFORE switching over.
+      const res = await runProcess([join(staging, spec.exeRel), ...spec.versionArgs], { timeoutMs: 120_000 });
+      const version = res.code === 0 ? spec.parseVersion(res.stdout || res.stderrTail) : '';
+      if (!version) throw new Error(`${spec.name} failed its self-test`);
+
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(staging, dir);
+      onProgress(100);
+      const now = Date.now();
+      return { exe: join(dir, spec.exeRel), dir, sha256: asset.sha256, version, installedAt: now, checkedAt: now };
+    } catch (e) {
+      // A half-unpacked or failing build must not linger (it can be ~100 MB).
+      try { rmSync(staging, { recursive: true, force: true }); } catch { /* removed with old versions later */ }
+      throw e;
     }
-    if (!existsSync(join(staging, spec.exeRel))) throw new Error(`${spec.exeRel} missing from the downloaded archive`);
-
-    // Smoke-test BEFORE switching over.
-    const res = await runProcess([join(staging, spec.exeRel), ...spec.versionArgs], { timeoutMs: 120_000 });
-    const version = res.code === 0 ? spec.parseVersion(res.stdout || res.stderrTail) : '';
-    if (!version) { rmSync(staging, { recursive: true, force: true }); throw new Error(`${spec.name} failed its self-test`); }
-
-    rmSync(dir, { recursive: true, force: true });
-    renameSync(staging, dir);
-    onProgress(100);
-    const now = Date.now();
-    return { exe: join(dir, spec.exeRel), dir, sha256: asset.sha256, version, installedAt: now, checkedAt: now };
   } finally {
     safeUnlink(archive);
   }
@@ -515,24 +522,29 @@ function friendlyNetError(msg: string): string {
 // --------------------------------------------------------------------------
 
 let timer: ReturnType<typeof setTimeout> | null = null;
-let retryDelay = 60_000;
+let stopped = false;
+/** After a failed install: retry in 1 min, 2 min, 4 min… up to hourly. */
+const retry = new Backoff(60_000, HOUR);
 
 /**
  * One maintenance pass: install anything missing, update what's due.
  * `checkYtdlpNow` forces the yt-dlp check (used at every launch).
- * Never throws; reschedules itself.
+ * Never throws; reschedules itself. Passes may overlap (a timer plus a
+ * "Check now"); ensureTool shares the work and only one timer survives.
  */
 export async function runToolMaintenance(opts: { force?: boolean; checkYtdlpNow?: boolean } = {}): Promise<void> {
+  if (stopped) return;
   if (timer) { clearTimeout(timer); timer = null; }
   // Sequential, most important first — keeps a slow connection focused.
   await ensureTool('ytdlp', { force: opts.force || opts.checkYtdlpNow });
   await ensureTool('ffmpeg', { force: opts.force });
   await ensureTool('node', { force: opts.force });
 
+  if (stopped) return;
   const anyError = TOOL_NAMES.some(n => state[n].status === 'error');
-  const delay = anyError ? retryDelay : HOUR;
-  retryDelay = anyError ? Math.min(retryDelay * 2, HOUR) : 60_000;
-  timer = setTimeout(() => void runToolMaintenance(), delay);
+  if (!anyError) retry.reset();
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(() => void runToolMaintenance(), anyError ? retry.next() : HOUR);
 }
 
 /**
@@ -580,6 +592,9 @@ export function looksLikeStaleYtdlp(stderr: string): boolean {
     .test(stderr);
 }
 
+/** App shutdown: no further checks or installs are started. */
 export function stopToolMaintenance(): void {
+  stopped = true;
   if (timer) { clearTimeout(timer); timer = null; }
+  if (notifyTimer) { clearTimeout(notifyTimer); notifyTimer = null; }
 }

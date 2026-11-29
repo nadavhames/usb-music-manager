@@ -28,6 +28,11 @@ export function legacySanitize(name: string): string {
   return name.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
+/** Root-level names a History song may have on the stick if its stored file name is out of date. */
+export function titleFileNames(title: string): string[] {
+  return [`${legacySanitize(title)}.mp3`, `${sanitizeFilename(title)}.mp3`];
+}
+
 const ALWAYS_JUNK = [
   new RegExp(`${PARTIAL_SUFFIX.replace('.', '\\.')}$`, 'i'),
   /\.part$/i, /\.part-Frag\d+(\.part)?$/i, /\.ytdl$/i, /\.temp\.(mp3|m4a|webm|opus|jpg|png|webp)$/i,
@@ -55,6 +60,10 @@ function hasMp3Sync(b: Buffer): boolean {
   return false;
 }
 const allZero = (b: Buffer) => b.length > 0 && b.every(x => x === 0);
+
+const READ_ERROR = /read error|cannot be opened/;
+/** A reason that is about reading the stick, not about the file's content. */
+const isReadError = (reason: string) => READ_ERROR.test(reason);
 
 /** Returns a reason string if the file looks broken, else null. */
 export async function checkAudioFile(path: string, size: number): Promise<string | null> {
@@ -164,7 +173,7 @@ export async function checkUsbHealth(
   }
   const expected = new Map<string, BackupSong>(); // names of History songs NOT on the stick
   for (const h of unmatched) {
-    const candidates = [`${legacySanitize(h.title)}.mp3`, `${sanitizeFilename(h.title)}.mp3`].map(c => c.toLowerCase());
+    const candidates = titleFileNames(h.title).map(c => c.toLowerCase());
     const hit = candidates.find(c => byLower.has(c) && !owner.has(c));
     if (hit) {
       owner.set(hit, h);
@@ -209,17 +218,17 @@ export async function checkUsbHealth(
         ? prev.reason
         : await checkAudioFile(join(root, s.relPath), s.size);
       // Read errors are not a property of the file — don't remember them.
-      if (!r || !/read error|cannot be opened/.test(r)) verdicts[key] = { size: s.size, mtimeMs: s.mtimeMs, reason: r };
+      if (!r || !isReadError(r)) verdicts[key] = { size: s.size, mtimeMs: s.mtimeMs, reason: r };
       if (r) return r;
       // Its .webm source is still there: conversion may have been cut short.
       // Only flagged when we can re-download it, and repair replaces it only
       // after the fresh copy is safely on the stick.
-      return possiblyIncomplete.has(s.relPath.toLowerCase()) ? 'may be incomplete (its conversion was interrupted)' : null;
+      return possiblyIncomplete.has(key) ? 'may be incomplete (its conversion was interrupted)' : null;
     }));
     batch.forEach((s, j) => {
       const reason = reasons[j];
       if (!reason) return;
-      if (/read error|cannot be opened/.test(reason)) fsErrors = true;
+      if (isReadError(reason)) fsErrors = true;
       const h = historyFor(s.relPath.toLowerCase());
       damaged.push({ relPath: s.relPath, reason, historyId: h?.id, title: h?.title ?? s.title });
     });
@@ -234,17 +243,15 @@ export async function checkUsbHealth(
     try { chkFiles.push(...(await readdir(join(root, dir))).filter(x => /\.chk$/i.test(x)).map(f => `${dir}/${f}`)); }
     catch { fsErrors = true; }
   }
-  {
-    for (const rel of chkFiles.slice(0, 2000)) {
-      if (signal.aborted) break;
+  for (const rel of chkFiles.slice(0, 2000)) {
+    if (signal.aborted) break;
+    try {
+      const fh = await open(join(root, rel), 'r');
       try {
-        const fh = await open(join(root, rel), 'r');
-        try {
-          const head = await readAt(fh, 0, 4096);
-          if (head.toString('latin1', 0, 3) === 'ID3' || hasMp3Sync(head.subarray(0, 512))) recoverable.push(rel);
-        } finally { await fh.close(); }
-      } catch { /* unreadable fragment */ }
-    }
+        const head = await readAt(fh, 0, 4096);
+        if (head.toString('latin1', 0, 3) === 'ID3' || hasMp3Sync(head.subarray(0, 512))) recoverable.push(rel);
+      } finally { await fh.close(); }
+    } catch { /* unreadable fragment */ }
   }
 
   const parts: string[] = [];

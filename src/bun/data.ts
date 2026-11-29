@@ -8,7 +8,8 @@
 import { join } from 'path';
 import type { BackupSong, Theme } from '../shared/types';
 import { DATA_DIR } from './paths';
-import { JsonStore, isObj, str, writeJsonAtomic } from './store';
+import { JsonStore, isObj, parseJson, str, writeJsonAtomic } from './store';
+import { videoKey } from './links';
 
 // --------------------------------------------------------------------------
 // Settings
@@ -73,12 +74,6 @@ function normalizeBackup(raw: unknown): BackupSong[] | null {
 
 export const backup = new JsonStore<BackupSong[]>(join(DATA_DIR, 'backup.json'), () => [], normalizeBackup);
 
-/** Normalise YouTube URL variants to the video id for de-duplication. */
-export function videoKey(url: string): string {
-  const m = url.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/);
-  return m ? m[1]! : url.trim();
-}
-
 export function getBackupList(): BackupSong[] {
   return [...backup.get()].sort((a, b) => Date.parse(b.downloadedAt) - Date.parse(a.downloadedAt));
 }
@@ -127,15 +122,16 @@ export function exportHistoryTo(path: string): void {
 
 /** Merge an exported History file; returns how many songs were new. */
 export function importHistoryFrom(text: string): number {
-  const raw = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as unknown;
+  const raw = parseJson(text);
   const list = normalizeBackup(isObj(raw) && Array.isArray(raw['songs']) ? raw['songs'] : raw);
   if (!list) throw new SyntaxError('not a History file');
   let added = 0;
   backup.update(cur => {
     const have = new Set(cur.map(s => videoKey(s.youtubeUrl)));
     for (const s of list) {
-      if (have.has(videoKey(s.youtubeUrl))) continue;
-      have.add(videoKey(s.youtubeUrl));
+      const key = videoKey(s.youtubeUrl);
+      if (have.has(key)) continue;
+      have.add(key);
       cur.push({ ...s, id: crypto.randomUUID() });
       added++;
     }

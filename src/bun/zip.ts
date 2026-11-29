@@ -1,7 +1,7 @@
 /**
  * Minimal, dependency-free ZIP extractor (stored + deflate, zip64 aware).
  *
- * Used to unpack the yt-dlp / ffmpeg / deno release archives without relying
+ * Used to unpack the yt-dlp / ffmpeg / Node.js release archives without relying
  * on tar.exe / PowerShell being present (and without spawning anything). It
  * reads one entry at a time from disk, so peak memory is the size of the
  * largest single file in the archive — not the whole archive.
