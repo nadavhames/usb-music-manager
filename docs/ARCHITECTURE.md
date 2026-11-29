@@ -295,6 +295,25 @@ The app should feel like a simple appliance, not a tool:
 - **Show something only when it matters.** Banners, notices and batch buttons
   ("Retry all failed", "Cancel all waiting") appear only when the situation
   they're for exists.
+- **Every problem says what to do next.** A full stick offers "Free up space…",
+  which opens "delete several" with the biggest songs first. A locked stick
+  says to slide its lock switch. Offline says it carries on by itself. Error
+  codes and tool names stay in the log file.
+- **Buttons toggle the way you'd expect.** "▶ Preview" becomes "■ Stop", and
+  the playing song's ▶ becomes ⏸.
+- **Each problem is said once.** No badge plus banner plus message for the
+  same thing, and the Settings "!" badge appears only when the user must act
+  there.
+- **Tidy song names.** YouTube clutter such as "(Official Video)", "[HD]" or
+  "| Official Audio" is removed from names, which show up on car displays.
+  Meaningful tags like "(Live)", "(Remix)" or "(Remastered)" are kept.
+- **First launch opens on "Find music"**, the user's goal, not on an empty
+  USB screen.
+
+The `ux` review renders every screen in about 30 states (first run, offline,
+no stick, empty stick, damaged, unreadable, locked, full, two sticks, every
+dialog and banner, small window) so each one can be judged as a
+point-and-click user would.
 
 ## UI performance
 

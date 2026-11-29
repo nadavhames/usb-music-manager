@@ -87,3 +87,17 @@ describe('queue', () => {
     clearFinished();
   });
 });
+
+import { cleanTitle } from '../src/bun/usbWriter';
+describe('cleanTitle', () => {
+  test('removes YouTube clutter, keeps meaningful tags', () => {
+    expect(cleanTitle('Daft Punk - One More Time (Official Video)')).toBe('Daft Punk - One More Time');
+    expect(cleanTitle('Adele - Hello [Official Music Video] [HD]')).toBe('Adele - Hello');
+    expect(cleanTitle('Queen – Bohemian Rhapsody (Official Video Remastered)')).toBe('Queen – Bohemian Rhapsody (Official Video Remastered)');
+    expect(cleanTitle('Coldplay - Yellow (Live in Buenos Aires)')).toBe('Coldplay - Yellow (Live in Buenos Aires)');
+    expect(cleanTitle('Song Name (Lyrics)')).toBe('Song Name');
+    expect(cleanTitle('Artist - Track | Official Audio')).toBe('Artist - Track');
+    expect(cleanTitle('Remix Song (Remix)')).toBe('Remix Song (Remix)');
+    expect(cleanTitle('(Official Video)')).toBe('(Official Video)'); // never empty
+  });
+});
