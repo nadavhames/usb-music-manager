@@ -334,6 +334,27 @@ is unreadable it's restored from `.bak` and the broken file is moved to
 `.corrupt-<ts>`; it's never overwritten with defaults. The UI says so if a
 recovery happened.
 
+## Window code layout (`src/mainview/`)
+
+The code is plain DOM with no framework, one module per concern.
+`index.ts` is only the entry point: it connects the RPC messages, binds the
+global keys and boots the window.
+
+| File | Holds |
+| --- | --- |
+| `dom.ts` | `el` / `esc`, the write-only-if-different setters, `reconcile` / `replaceRow`, the rAF `schedule`, and delegated `onAction` clicks |
+| `vlist.ts` | The keyed virtual list, used by On my USB and History |
+| `store.ts` | Shared state, small topics (`usb`, `queue`, `backup`, `tools`, `player`) and the USB phase helpers |
+| `lookups.ts` | Cached "already added / on the USB?" checks |
+| `api.ts` | The typed RPC calls (a promise each, even while the app starts) |
+| `ui.ts` | Toasts, `outcome` (one way to report a result), `run` (busy button plus error toast), the confirm dialog, empty states, the code chip and filter boxes |
+| `nav.ts` | The screen registry: `showView`, and `whenShown`, which re-renders only the screen on view |
+| `player.ts`, `add.ts`, `report.ts`, `banners.ts`, `sidebar.ts` | Shared pieces |
+| `views/*.ts` | One module per screen: library, health, search, queue, history, settings |
+
+The bundle is built as an IIFE (`format: "iife"` in `electrobun.config.ts`),
+so top-level names never land on `window`.
+
 ## UI principles
 
 The app should feel like a simple appliance, not a tool:
