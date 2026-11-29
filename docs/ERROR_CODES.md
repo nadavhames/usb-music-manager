@@ -11,8 +11,11 @@ reading out over the phone:
 
 The first three characters alone tell you the scenario. To see the exact
 details, ask for the problem report:
-- **Settings → Something not working?** offers "Email the developer", "Copy
-  problem report", "Save report to Desktop" or "Report on GitHub".
+- **Settings → Something not working? → Report a problem…** opens a dialog
+  with the best way first ("Send report" or "Open email" when the build has a
+  support address, otherwise "Copy problem report"). The others are under
+  "Other ways": save to the Desktop, report on GitHub, copy, open the logs
+  folder.
 - **Clicking any code** in the app copies the report with that problem first.
 
 The same code also appears in the log (`%LOCALAPPDATA%\usb-music-manager\logs\app.log`)
@@ -27,7 +30,7 @@ with this repository, and say "what does this mean / please fix it".
 | --- | --- | --- |
 | S | Searching YouTube | `ytdlp.ts searchYoutube` via `rpc.ts` |
 | P | Previewing a song | `ytdlp.ts getPreview`, `fileServer.ts proxyPreview` |
-| D | Downloading / converting a song | `queue.ts downloadOne/onDownloadError`, `ytdlp.ts runDownload`, `convert.ts encodeMp3` |
+| D | Downloading / converting a song | `queue.ts downloadOne/encodeOne/onDownloadError`, `ytdlp.ts fetchAudio/encodeToStaging`, `convert.ts encodeMp3` |
 | C | Copying a song onto the USB | `queue.ts copyOne`, `usbWriter.ts copyToUsb` |
 | U | Other USB actions: delete, eject, scan, open | `usbController.ts`, `usbWriter.ts` |
 | R | Repairing a USB | `repair.ts repairUsb` |
@@ -53,7 +56,7 @@ with this repository, and say "what does this mean / please fix it".
 | 14 | File too big for FAT32 | Over 4 GB (very long mixes). |
 | 15 | USB unreadable | RAW or corrupted file system, or a Mac/Linux/BitLocker drive. |
 | 16 | USB busy | Another USB operation was running. |
-| 17 | Permission declined | The Windows admin prompt (repair/format) was refused. |
+| 17 | Permission declined | Reserved. (A refused Windows admin prompt for repair or format isn't a problem: the app just says to try again.) |
 | 20 | Video problem (other) | See the detail: yt-dlp's message for this video. |
 | 21 | Private video | — |
 | 22 | Age-restricted video | Needs sign-in; not supported. |
@@ -61,7 +64,7 @@ with this repository, and say "what does this mean / please fix it".
 | 24 | Members-only video | — |
 | 25 | Live stream / premiere | Wait until it ends. |
 | 26 | Blocked in this country | — |
-| 27 | No playable audio | yt-dlp found no audio format. Often fixed by a yt-dlp update; check the tools line in the report. |
+| 27 | No playable audio | yt-dlp found no audio format. The app first updates yt-dlp and retries once (see 07); check the tools line in the report. |
 | 28 | Not a YouTube link | Unsupported URL. |
 | 30 | PC disk full | The local staging folder can't be written. |
 | 40 | Known internal error | A handled failure. The report's `detail` has the specifics. |
@@ -89,6 +92,6 @@ usually needed to reproduce a problem.
 | Read the code over the phone | nothing | Gives the scenario; the 4-letter part finds the details later. |
 | **Copy problem report** → paste into WhatsApp/email | nothing | Private, always works. |
 | **Save report to Desktop** → attach to an email | nothing | For people who prefer attachments. |
-| **Email the developer** | build secret `USB_MUSIC_SUPPORT_EMAIL` | Opens the user's mail app addressed to you; the full report is pasted from the clipboard. |
-| **One-click send** | build secrets `USB_MUSIC_SUPPORT_EMAIL` + `USB_MUSIC_REPORT_KEY` (a free Web3Forms access key for your address) | Sent from the app's browser view (Web3Forms' free plan doesn't allow server-side sending). A leaked key can only email *you*. Falls back to the mail app on failure. **Not yet tested end to end.** |
+| **Open email** | build secret `USB_MUSIC_SUPPORT_EMAIL` | Opens the user's mail app addressed to you; the full report is pasted from the clipboard. |
+| **Send report** (one click) | build secrets `USB_MUSIC_SUPPORT_EMAIL` + `USB_MUSIC_REPORT_KEY` (a free Web3Forms access key for your address) | Sent from the app's browser view (Web3Forms' free plan doesn't allow server-side sending). A leaked key can only email *you*. Falls back to the mail app on failure. **Not yet tested end to end.** |
 | **Report on GitHub** | a GitHub account | Opens a pre-filled issue; the full report is pasted. **Public**, so the dialog warns about song names. |

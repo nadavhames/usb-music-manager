@@ -49,14 +49,14 @@ async function withTools<T>(fn: (t: ToolPaths) => Promise<T>): Promise<T> {
 // --------------------------------------------------------------------------
 
 const RULES: [RegExp, ErrorCode, string, ErrorReason?][] = [
-  [/confirm your age|age-restricted|inappropriate for some users/i, 'video', 'This video is age-restricted. YouTube requires signing in for it.', 'age'],
+  [/confirm your age|age-restricted|inappropriate for some users/i, 'video', 'This video is age-restricted. YouTube only shows it to signed-in users, so it can’t be downloaded.', 'age'],
   [/not a bot|Sign in to confirm/i, 'network', 'YouTube is blocking downloads from this network for now. The app retries later.', 'bot-check'],
   [/Private video/i, 'video', 'This video is private.', 'private'],
   [/Video unavailable|This video is not available|has been removed|account associated .* terminated/i, 'video', 'This video is no longer available on YouTube.', 'removed'],
   [/members-only|Join this channel/i, 'video', 'This video is for channel members only, so it can’t be downloaded.', 'members'],
   [/live event|is live|Premieres in/i, 'video', 'Live streams and premieres can’t be downloaded until they finish.', 'live'],
   [/copyright|blocked it in your country|not available in your country/i, 'video', 'This video is blocked in your country.', 'geo'],
-  [/getaddrinfo|Failed to resolve|Temporary failure in name resolution|Unable to connect|Network is unreachable|timed out|Connection reset|No route to host|HTTP Error 5\d\d/i, 'network', 'Couldn’t connect. Check your internet connection.'],
+  [/getaddrinfo|Failed to resolve|Temporary failure in name resolution|Unable to connect|Network is unreachable|timed out|Connection reset|No route to host|HTTP Error 5\d\d/i, 'network', 'Couldn’t connect to YouTube. Check your internet connection.'],
   [/Requested format is not available/i, 'video', 'YouTube offers no playable audio for this video right now.', 'no-audio'],
   [/Unsupported URL/i, 'video', 'That link isn’t a YouTube video or playlist.', 'unsupported-url'],
   // The bundled Python can't load part of itself: antivirus removed a file. Reinstall.

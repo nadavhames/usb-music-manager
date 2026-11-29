@@ -54,7 +54,7 @@ export function openGithubIssue(code?: string): boolean {
   const summary = report.split('\n--- Log')[0]!.slice(0, 3500);
   const first = firstProblem(summary);
   const title = `[${first.code ?? code ?? 'problem'}] ${first.shown ?? 'Problem report'}`.slice(0, 120);
-  const body = `<!-- Paste the full report (already copied to your clipboard) below this line, then click "Submit new issue". -->\n\n\n<details><summary>Summary</summary>\n\n\`\`\`\n${summary}\n\`\`\`\n</details>\n`;
+  const body = `<!-- Paste the full report (already copied to your clipboard) below this line, then submit the issue. -->\n\n\n<details><summary>Summary</summary>\n\n\`\`\`\n${summary}\n\`\`\`\n</details>\n`;
   return Utils.openExternal(`${ISSUES_URL}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`);
 }
 
@@ -73,6 +73,6 @@ export function openReportEmail(code?: string): boolean {
   Utils.clipboardWriteText(report);
   // mailto links are short on Windows (~2,000 chars).
   const summary = report.split('\n--- Recent problems')[0]!.slice(0, 900);
-  const body = `Please describe what you were doing:\n\n\n--- Paste the full report below (it is already copied — press Ctrl+V) ---\n\n\n${summary}`;
+  const body = `Please describe what you were doing:\n\n\n--- Paste the full report below (it’s already copied: press Ctrl+V) ---\n\n\n${summary}`;
   return Utils.openExternal(`mailto:${encodeURIComponent(SUPPORT_EMAIL)}?subject=${encodeURIComponent(reportSubject(report, code))}&body=${encodeURIComponent(body)}`);
 }
