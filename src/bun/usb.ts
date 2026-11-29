@@ -1,158 +1,233 @@
 /**
- * USB detection and audio file scanning.
- * Handles Windows (wmic/PowerShell) and Linux (lsblk) transparently.
+ * USB drive detection and audio-file scanning.
+ *
+ * Windows: direct kernel32 calls through bun:ffi (GetLogicalDrives,
+ *   GetDriveTypeW, GetDiskFreeSpaceExW, GetVolumeInformationW). Each poll
+ *   costs microseconds. The old code spawned `wmic` every 4 s — that is a
+ *   process launch + WMI provider host spin-up (hundreds of ms of CPU on a
+ *   slow PC), and wmic is removed from current Windows 11 builds anyway.
+ *   PowerShell/CIM is kept only as a fallback if FFI is unavailable.
+ * Linux: `lsblk` (cheap) — the app is primarily built for Windows.
+ *
+ * Scanning the stick is the expensive part, so it only happens when
+ * something actually changed (different drive, free space changed, our own
+ * write/delete, or the user pressed refresh) — never on a timer — and it is
+ * fully async so it never blocks the main process.
  */
 
-import { readdirSync, statSync } from 'fs';
-import { join, extname, basename } from 'path';
-import type { Song, UsbStatus } from '../shared/types';
+import { readdir, stat } from 'fs/promises';
+import { join, extname, basename, relative, sep } from 'path';
+import type { DriveInfo, Song } from '../shared/types';
+import { IS_WIN } from './paths';
+import { runProcess } from './proc';
+import { kernel32, queryDevice, wstr, fromW, type Kernel32 } from './winapi';
 
-const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.aac', '.wma', '.opus']);
-const DEFAULT_AVG_SONG_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.m4a', '.aac', '.wma', '.opus']);
+const SKIP_DIRS = new Set(['system volume information', '$recycle.bin', 'recycler', 'lost+found', '.trashes', '.spotlight-v100', '.fseventsd']);
+const MAX_DEPTH = 6;
+const MAX_SONGS = 20_000;
 
-// --------------------------------------------------------------------------
-// Internal drive info
-// --------------------------------------------------------------------------
-
-interface DriveInfo {
-  path: string;
-  totalBytes: number;
-  freeBytes: number;
+/** Internal drive info with fields the UI does not need. */
+export interface DriveInternal extends DriveInfo {
+  device?: string; // Linux block device, for eject
 }
 
 // --------------------------------------------------------------------------
-// Platform-specific USB detection
+// Windows via FFI
 // --------------------------------------------------------------------------
 
-async function detectWindowsDrive(): Promise<DriveInfo | null> {
-  try {
-    const proc = Bun.spawn(
-      ['wmic', 'logicaldisk', 'where', 'DriveType=2', 'get', 'Caption,FreeSpace,Size', '/format:csv'],
-      { stdout: 'pipe', stderr: 'pipe' }
-    );
-    const raw = await new Response(proc.stdout).text();
+const DRIVE_REMOVABLE = 2;
+const DRIVE_FIXED = 3;
+const ERROR_NOT_READY = 21; // empty card-reader slot / no media
 
-    for (const line of raw.split('\n')) {
-      const parts = line.trim().split(',');
-      // CSV columns: Node, Caption, FreeSpace, Size
-      if (parts.length < 4) continue;
-      const caption = parts[1]?.trim();
-      const free    = Number(parts[2]?.trim());
-      const size    = Number(parts[3]?.trim());
-      if (caption && !isNaN(free) && !isNaN(size) && size > 0) {
-        return { path: caption + '\\', totalBytes: size, freeBytes: free };
-      }
+function detectWindowsFfi(k: Kernel32): DriveInternal[] {
+  const mask = k.GetLogicalDrives();
+  const sysLetter = (process.env['SystemDrive'] ?? 'C:')[0]!.toUpperCase();
+  const drives: DriveInternal[] = [];
+  for (let i = 2; i < 26; i++) { // skip A: and B: (floppy — probing them is slow)
+    if (!(mask & (1 << i))) continue;
+    const letter = String.fromCharCode(65 + i);
+    const root = `${letter}:\\`;
+    const rootW = wstr(root);
+    const type = k.GetDriveTypeW(rootW);
+
+    let model = '';
+    if (type === DRIVE_FIXED) {
+      // Many USB sticks/SSDs report as fixed disks — the old version missed
+      // them entirely. Accept fixed volumes only if they sit on the USB bus.
+      if (letter === sysLetter) continue;
+      const dev = queryDevice(k, letter);
+      if (!dev?.busUsb) continue;
+      model = dev.model;
+    } else if (type !== DRIVE_REMOVABLE) {
+      continue;
     }
-  } catch (e) {
-    console.error('[usb] Windows detection error:', e);
-  }
-  return null;
-}
 
-async function detectLinuxDrive(): Promise<DriveInfo | null> {
-  try {
-    const proc = Bun.spawn(
-      ['lsblk', '-J', '-b', '-o', 'NAME,MOUNTPOINT,HOTPLUG,FSAVAIL,FSSIZE'],
-      { stdout: 'pipe', stderr: 'pipe' }
-    );
-    const raw = await new Response(proc.stdout).text();
-    const data = JSON.parse(raw) as {
-      blockdevices: Array<{ hotplug: string; mountpoint: string | null; fsavail: string | null; fssize: string | null; children?: unknown[] }>;
-    };
+    const avail = new Uint8Array(8), total = new Uint8Array(8), free = new Uint8Array(8);
+    const label = new Uint8Array(522), fs = new Uint8Array(522), serial = new Uint8Array(4);
+    const maxComp = new Uint8Array(4), flags = new Uint8Array(4);
+    const okVol = k.GetVolumeInformationW(rootW, label, 261, serial, maxComp, flags, fs, 261);
+    const volErr = okVol ? 0 : k.GetLastError();
+    const okSpace = okVol ? k.GetDiskFreeSpaceExW(rootW, avail, total, free) : 0;
+    const totalBytes = okSpace ? Number(new DataView(total.buffer).getBigUint64(0, true)) : 0;
 
-    const find = (devices: typeof data.blockdevices): DriveInfo | null => {
-      for (const dev of devices) {
-        if (dev.hotplug === '1' && dev.mountpoint) {
-          const freeBytes  = Number(dev.fsavail ?? 0);
-          const totalBytes = Number(dev.fssize  ?? 0);
-          if (totalBytes > 0) {
-            return { path: dev.mountpoint, totalBytes, freeBytes };
-          }
-        }
-        if (dev.children) {
-          const found = find(dev.children as typeof data.blockdevices);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-
-    return find(data.blockdevices ?? []);
-  } catch (e) {
-    console.error('[usb] Linux detection error:', e);
-  }
-  return null;
-}
-
-// --------------------------------------------------------------------------
-// Audio file scanning
-// --------------------------------------------------------------------------
-
-function scanAudioFiles(dir: string, depth = 0): Song[] {
-  if (depth > 2) return []; // limit recursion to avoid scanning entire drive
-  const songs: Song[] = [];
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = join(dir, entry.name);
-      if (entry.isDirectory() && depth < 2) {
-        songs.push(...scanAudioFiles(fullPath, depth + 1));
-      } else if (entry.isFile()) {
-        const ext = extname(entry.name).toLowerCase();
-        if (AUDIO_EXTENSIONS.has(ext)) {
-          try {
-            const stat = statSync(fullPath);
-            songs.push({
-              id: Buffer.from(fullPath).toString('base64url'),
-              filename: entry.name,
-              path: fullPath,
-              size: stat.size,
-              title: basename(entry.name, ext),
-            });
-          } catch { /* skip unreadable files */ }
-        }
-      }
+    if (!okVol || !okSpace || !totalBytes) {
+      if (volErr === ERROR_NOT_READY || volErr === 2 || volErr === 3) continue; // no media
+      if (!model) model = queryDevice(k, letter)?.model ?? '';
+      // A stick is there but Windows can't read its file system (RAW / corrupt).
+      // Show it instead of hiding it, so it can be repaired.
+      drives.push({
+        id: `letter-${letter}`, path: root, label: model || 'USB drive', fsType: 'RAW',
+        totalBytes: 0, freeBytes: 0, readable: false,
+        problem: volErr === 1005 ? 'Windows doesn’t recognise the file system on this USB.'
+          : `Windows can’t read this USB (error ${volErr}).`,
+      });
+      continue;
     }
-  } catch { /* skip unreadable directories */ }
-  return songs;
+
+    const serialHex = new DataView(serial.buffer).getUint32(0, true).toString(16).padStart(8, '0');
+    drives.push({
+      id: `vol-${serialHex}`,
+      path: root,
+      label: fromW(label) || model,
+      fsType: fromW(fs),
+      totalBytes,
+      freeBytes: Number(new DataView(avail.buffer).getBigUint64(0, true)),
+      readable: true,
+    });
+  }
+  return drives;
+}
+
+async function detectWindowsPowershell(): Promise<DriveInternal[]> {
+  const script = 'Get-CimInstance Win32_LogicalDisk -Filter "DriveType=2" | ' +
+    'Select-Object DeviceID,FreeSpace,Size,VolumeSerialNumber,VolumeName,FileSystem | ConvertTo-Json -Compress';
+  const res = await runProcess(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs: 20_000 });
+  if (res.code !== 0 || !res.stdout.trim()) return [];
+  const raw = JSON.parse(res.stdout) as unknown;
+  const rows = (Array.isArray(raw) ? raw : [raw]) as Record<string, unknown>[];
+  return rows
+    .filter(r => Number(r['Size']) > 0)
+    .map(r => ({
+      id: r['VolumeSerialNumber'] ? `vol-${String(r['VolumeSerialNumber']).toLowerCase()}` : `letter-${String(r['DeviceID'])[0]}`,
+      path: `${r['DeviceID']}\\`,
+      label: String(r['VolumeName'] ?? ''),
+      fsType: String(r['FileSystem'] ?? ''),
+      totalBytes: Number(r['Size']),
+      freeBytes: Number(r['FreeSpace']),
+      readable: true,
+    }));
 }
 
 // --------------------------------------------------------------------------
-// Public API
+// Linux via lsblk
 // --------------------------------------------------------------------------
 
-export async function getUsbStatus(): Promise<UsbStatus> {
-  const drive = process.platform === 'win32'
-    ? await detectWindowsDrive()
-    : await detectLinuxDrive();
+interface LsblkDev {
+  name?: string; path?: string; pkname?: string | null;
+  hotplug?: boolean | string; rm?: boolean | string;
+  mountpoint?: string | null; mountpoints?: (string | null)[];
+  fsavail?: number | string | null; fssize?: number | string | null;
+  uuid?: string | null; label?: string | null; fstype?: string | null;
+  children?: LsblkDev[];
+}
 
-  if (!drive) {
-    return { connected: false };
-  }
+async function detectLinux(): Promise<DriveInternal[]> {
+  const res = await runProcess(
+    ['lsblk', '-J', '-b', '-o', 'NAME,PATH,PKNAME,HOTPLUG,RM,MOUNTPOINT,FSAVAIL,FSSIZE,UUID,LABEL,FSTYPE'],
+    { timeoutMs: 10_000 },
+  );
+  if (res.code !== 0) return [];
+  const data = JSON.parse(res.stdout) as { blockdevices?: LsblkDev[] };
+  const yes = (v: unknown) => v === true || v === '1' || v === 1;
+  const out: DriveInternal[] = [];
 
-  const songs = scanAudioFiles(drive.path);
-
-  const avgSongSizeBytes = songs.length > 0
-    ? songs.reduce((sum, s) => sum + s.size, 0) / songs.length
-    : DEFAULT_AVG_SONG_SIZE_BYTES;
-
-  const estimatedSongsFit = Math.floor(drive.freeBytes / avgSongSizeBytes);
-  const isFull = drive.freeBytes < avgSongSizeBytes;
-
-  return {
-    connected: true,
-    path: drive.path,
-    totalBytes: drive.totalBytes,
-    freeBytes: drive.freeBytes,
-    songs,
-    avgSongSizeBytes,
-    estimatedSongsFit,
-    isFull,
+  const walk = (devs: LsblkDev[], parentRemovable: boolean) => {
+    for (const d of devs) {
+      const removable = parentRemovable || yes(d.hotplug) || yes(d.rm);
+      const mount = d.mountpoint ?? d.mountpoints?.find(Boolean) ?? null;
+      const total = Number(d.fssize ?? 0);
+      if (removable && mount && total > 0 && mount !== '/' && !mount.startsWith('/boot')) {
+        out.push({
+          id: d.uuid ? `uuid-${d.uuid}` : `dev-${d.name}`,
+          path: mount,
+          label: d.label ?? '',
+          fsType: d.fstype ?? '',
+          totalBytes: total,
+          freeBytes: Number(d.fsavail ?? 0),
+          device: d.path ?? (d.name ? `/dev/${d.name}` : undefined),
+          readable: true,
+        });
+      }
+      if (d.children) walk(d.children, removable);
+    }
   };
+  walk(data.blockdevices ?? [], false);
+  return out;
 }
 
-export async function deleteSongFromUsb(songPath: string): Promise<void> {
-  await Bun.file(songPath).exists(); // verify file exists before unlinking
-  const { unlink } = await import('fs/promises');
-  await unlink(songPath);
+// --------------------------------------------------------------------------
+// Public: detection
+// --------------------------------------------------------------------------
+
+export async function detectDrives(): Promise<DriveInternal[]> {
+  try {
+    if (IS_WIN) {
+      const k = await kernel32();
+      return k ? detectWindowsFfi(k) : await detectWindowsPowershell();
+    }
+    return await detectLinux();
+  } catch (e) {
+    console.error('[usb] detection error:', e);
+    return [];
+  }
+}
+
+/** True if detection is cheap enough to poll often. */
+export async function fastDetection(): Promise<boolean> {
+  return !IS_WIN || (await kernel32()) !== null;
+}
+
+// --------------------------------------------------------------------------
+// Public: scanning
+// --------------------------------------------------------------------------
+
+export async function scanAudioFiles(root: string, stats: { errors: number } = { errors: 0 }): Promise<Song[]> {
+  const songs: Song[] = [];
+
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (songs.length >= MAX_SONGS) return;
+    let entries;
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { stats.errors++; return; }
+
+    const files: string[] = [];
+    const dirs: string[] = [];
+    for (const e of entries) {
+      const name = e.name;
+      if (name.startsWith('.') || name.startsWith('._')) continue; // macOS junk, our partials
+      if (e.isDirectory()) {
+        if (depth < MAX_DEPTH && !SKIP_DIRS.has(name.toLowerCase())) dirs.push(join(dir, name));
+      } else if (e.isFile() && AUDIO_EXTENSIONS.has(extname(name).toLowerCase())) {
+        files.push(join(dir, name));
+      }
+    }
+
+    // stat() with bounded concurrency: fast on SSD, gentle on slow USB 2.0 sticks.
+    const CONC = 8;
+    for (let i = 0; i < files.length && songs.length < MAX_SONGS; i += CONC) {
+      const batch = await Promise.all(files.slice(i, i + CONC).map(async f => {
+        try { return { f, size: (await stat(f)).size }; } catch { stats.errors++; return null; }
+      }));
+      for (const b of batch) {
+        if (!b) continue;
+        const filename = basename(b.f);
+        const relPath = relative(root, b.f).split(sep).join('/');
+        songs.push({ id: relPath, filename, relPath, size: b.size, title: basename(filename, extname(filename)) });
+      }
+    }
+    for (const d of dirs) await walk(d, depth + 1);
+  };
+
+  await walk(root, 0);
+  return songs;
 }

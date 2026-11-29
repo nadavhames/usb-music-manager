@@ -57,20 +57,25 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ---------- Fix #9: App update banner at top of page ---------- */
-.update-banner {
+/* ---------- Banners (update / setup / recovery) ---------- */
+[hidden] { display: none !important; }
+
+.banner {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 8px 20px;
-  background: linear-gradient(90deg, rgba(108,143,255,0.18), rgba(108,143,255,0.08));
-  border-bottom: 1px solid var(--accent);
-  color: var(--text);
   font-size: 13px;
   flex-shrink: 0;
   z-index: 100;
 }
-.update-banner span { flex: 1; }
+.banner > span:not(.spinner) { flex: 1; }
+.banner-info { background: var(--accent-dim); border-bottom: 1px solid var(--accent); }
+.banner-warn { background: rgba(240,168,67,0.12); border-bottom: 1px solid var(--warning); }
+.setup-progress {
+  width: 160px; height: 4px; border-radius: 999px;
+  background: var(--surface-3); overflow: hidden;
+}
 
 /* ---------- App Shell ---------- */
 #app {
@@ -143,14 +148,26 @@ body {
   text-align: center;
 }
 
-/* ---------- USB Status Bar ---------- */
-.usb-status-bar {
+/* ---------- USB panel (sidebar bottom) ---------- */
+.usb-panel {
   padding: 12px 14px;
   border-top: 1px solid var(--border);
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
 }
+.usb-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.usb-name { font-size: 12.5px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.usb-sub  { font-size: 11px; color: var(--text-muted); }
+.usb-busy { font-size: 11.5px; color: var(--warning); font-weight: 600; }
+.usb-eject { width: 100%; }
+.drive-select {
+  width: 100%;
+  background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 4px 6px; font-size: 12px;
+}
+.badge-warn { background: var(--warning); }
 
 .usb-indicator {
   width: 8px; height: 8px;
@@ -160,15 +177,10 @@ body {
   transition: background var(--transition);
 }
 .usb-indicator.connected    { background: var(--success); box-shadow: 0 0 6px var(--success); }
-.usb-indicator.disconnected { background: var(--danger); }
+.usb-indicator.disconnected { background: var(--text-muted); }
 
-.usb-info {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+.usb-info { min-width: 0; flex: 1; }
+.usb-indicator.busy { background: var(--warning); box-shadow: 0 0 6px var(--warning); }
 
 /* ---------- Content Area ---------- */
 .content {
@@ -236,69 +248,15 @@ body {
 .space-labels {
   display: flex;
   justify-content: space-between;
+  gap: 14px;
   font-size: 11px;
   color: var(--text-muted);
 }
-
-/* ---------- Song List (Library) ---------- */
-/* Fix #5: min-height:0 is essential so overflow-y:auto actually works in flex */
-.song-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px;
-}
-
-.song-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  transition: background var(--transition);
-  border-bottom: 1px solid var(--border);
-}
-.song-card:hover { background: var(--surface-2); }
-
-.song-icon { font-size: 22px; flex-shrink: 0; }
-
-.song-info { flex: 1; overflow: hidden; }
-.song-title {
-  font-size: 13.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.song-meta {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  margin-top: 1px;
-}
-
-.song-actions { display: flex; gap: 6px; }
-
 /* Playing animation */
-.song-card.playing .song-icon { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse {
   0%, 100% { transform: scale(1); opacity: 1; }
   50%       { transform: scale(1.25); opacity: 0.7; }
 }
-
-/* ---------- Fix #6: Playback Bar ----------
-   - flex-shrink: 0 so it never gets squished
-   - Use style.display='flex'/'none' in JS (not hidden attr) for reliable layout
-*/
-.playback-bar {
-  display: flex;           /* overridden by JS to 'none' when hidden */
-  align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  background: var(--surface);
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;          /* never shrink — always full height */
-}
-.playback-bar audio { flex: 1; height: 32px; }
 .now-playing {
   display: flex;
   flex-direction: column;
@@ -306,13 +264,6 @@ body {
   max-width: 240px;
 }
 .now-playing-label { font-size: 10px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
-#now-playing-title, #preview-title {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* ---------- Search Form ---------- */
 .search-form { margin-left: auto; display: flex; gap: 8px; }
@@ -359,89 +310,6 @@ body {
 }
 .history-chip:hover { background: var(--accent-dim); color: var(--accent); border-color: var(--accent); }
 
-/* ---------- Search Results ---------- */
-.search-results {
-  flex: 1;
-  min-height: 0;   /* Fix #5 */
-  overflow-y: auto;
-  padding: 8px;
-}
-
-.result-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  transition: background var(--transition);
-  border-bottom: 1px solid var(--border);
-}
-.result-card:hover { background: var(--surface-2); }
-
-.result-thumb {
-  width: 60px;
-  height: 38px;
-  border-radius: 4px;
-  object-fit: cover;
-  flex-shrink: 0;
-  background: var(--surface-3);
-}
-
-.result-info { flex: 1; overflow: hidden; }
-.result-title {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.result-meta { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
-
-.result-actions { display: flex; gap: 6px; flex-shrink: 0; }
-
-/* ---------- Queue ---------- */
-.queue-list {
-  flex: 1;
-  min-height: 0;   /* Fix #5 */
-  overflow-y: auto;
-  padding: 8px;
-}
-
-.queue-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border-bottom: 1px solid var(--border);
-  transition: background var(--transition);
-}
-.queue-item:hover { background: var(--surface-2); }
-
-.queue-thumb {
-  width: 48px;
-  height: 30px;
-  border-radius: 4px;
-  object-fit: cover;
-  background: var(--surface-3);
-  flex-shrink: 0;
-}
-
-.queue-body { flex: 1; min-width: 0; }
-.queue-title {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.queue-status { font-size: 11.5px; margin-top: 3px; }
-.queue-status.pending    { color: var(--text-muted); }
-.queue-status.downloading{ color: var(--accent); }
-.queue-status.complete   { color: var(--success); }
-.queue-status.error      { color: var(--danger); }
-.queue-status.cancelled  { color: var(--text-muted); text-decoration: line-through; }
-
 .progress-bar-wrap {
   background: var(--surface-3);
   border-radius: 999px;
@@ -456,8 +324,6 @@ body {
   transition: width 0.3s ease;
 }
 
-.queue-actions { display: flex; gap: 4px; flex-shrink: 0; }
-
 /* Download spinner (CSS-only) */
 @keyframes spin { to { transform: rotate(360deg); } }
 .spinner {
@@ -469,42 +335,6 @@ body {
   animation: spin 0.8s linear infinite;
   vertical-align: middle;
   margin-right: 4px;
-}
-
-/* ---------- Backup ---------- */
-.backup-list {
-  flex: 1;
-  min-height: 0;   /* Fix #5 */
-  overflow-y: auto;
-  padding: 8px;
-}
-
-.backup-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border-bottom: 1px solid var(--border);
-}
-.backup-item:hover { background: var(--surface-2); }
-
-.backup-info { flex: 1; overflow: hidden; }
-.backup-title {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.backup-meta { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
-.backup-url {
-  font-size: 11px;
-  color: var(--accent);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 300px;
 }
 
 /* ---------- Settings ---------- */
@@ -553,15 +383,6 @@ body {
 }
 .toggle-btn:hover  { background: var(--surface-2); color: var(--text); }
 .toggle-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-
-.update-result {
-  margin-top: 10px;
-  padding: 10px 16px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-}
-.update-result.success { background: rgba(76,205,143,0.12); color: var(--success); }
-.update-result.error   { background: var(--danger-dim); color: var(--danger); }
 
 /* ---------- Buttons ---------- */
 .btn {
@@ -623,18 +444,6 @@ body {
 }
 .empty-icon { font-size: 40px; }
 .empty-state p { font-size: 13.5px; text-align: center; }
-
-/* ---------- Warning Banner ---------- */
-.warning-banner {
-  width: 100%;
-  padding: 8px 14px;
-  background: rgba(240,168,67,0.12);
-  border: 1px solid rgba(240,168,67,0.3);
-  border-radius: var(--radius-sm);
-  color: var(--warning);
-  font-size: 12.5px;
-}
-
 /* ---------- Scrollbars ---------- */
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -658,3 +467,189 @@ code {
   color: var(--text-muted);
   gap: 10px;
 }
+
+/* ============================================================
+   v0.1 additions
+   ============================================================ */
+
+/* Generic scrolling list used by every view */
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  contain: content; /* cheaper layout/paint when items update */
+}
+.list-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 20px;
+  font-size: 12px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.list-summary span { flex: 1; }
+.header-note { font-size: 12px; color: var(--text-muted); flex: 1; }
+
+.filter-input {
+  margin-left: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  color: var(--text);
+  font-size: 13px;
+  width: 200px;
+  outline: none;
+}
+.filter-input:focus { border-color: var(--accent); }
+.view-header .filter-input + .btn-icon { margin-left: 0; }
+
+.search-form { flex: 1; justify-content: flex-end; }
+.search-input { width: auto; flex: 1; max-width: 460px; min-width: 200px; }
+
+.link-btn {
+  background: none; border: none; color: var(--text-muted);
+  font-size: 11.5px; cursor: pointer; text-decoration: underline;
+}
+.link-btn:hover { color: var(--text); }
+
+.notice {
+  margin: 10px 16px 0;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  background: var(--accent-dim);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.notice.warn { background: rgba(240,168,67,0.12); color: var(--warning); border-color: rgba(240,168,67,0.3); }
+
+/* Rows: shared look */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border-bottom: 1px solid var(--border);
+}
+.row:hover { background: var(--surface-2); }
+.row-thumb {
+  width: 64px; height: 36px; border-radius: 4px;
+  object-fit: cover; background: var(--surface-3); flex-shrink: 0;
+}
+.row-icon { font-size: 18px; width: 24px; text-align: center; flex-shrink: 0; }
+.row-body { flex: 1; min-width: 0; }
+.row-title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-meta  { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
+.row.playing .row-title { color: var(--accent); }
+.row.playing .row-icon { animation: pulse 1s ease-in-out infinite; }
+
+.pill {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text-muted); white-space: nowrap;
+}
+.pill.ok { background: rgba(76,205,143,0.14); color: var(--success); }
+.pill.warn { background: rgba(240,168,67,0.14); color: var(--warning); }
+.pill.err { background: var(--danger-dim); color: var(--danger); }
+
+/* Queue statuses */
+.q-status { font-size: 11.5px; margin-top: 2px; }
+.q-status.pending, .q-status.cancelled { color: var(--text-muted); }
+.q-status.downloading, .q-status.converting, .q-status.copying { color: var(--accent); }
+.q-status.waiting-usb { color: var(--warning); }
+.q-status.complete { color: var(--success); }
+.q-status.error { color: var(--danger); }
+.q-detail {
+  margin-top: 6px; max-height: 140px; overflow: auto;
+  font: 11px/1.4 Consolas, 'SF Mono', monospace; white-space: pre-wrap;
+  background: var(--surface-3); padding: 6px 8px; border-radius: 4px; color: var(--text-muted);
+}
+
+/* Tools (settings) */
+.section-hint { margin: -6px 0 10px; }
+.tools-list { display: flex; flex-direction: column; gap: 6px; }
+.tool-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 14px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.tool-row .row-body { flex: 1; }
+.setting-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+
+/* Player */
+.player-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.player-bar audio { flex: 1; height: 32px; min-width: 200px; }
+.now-playing { display: flex; flex-direction: column; min-width: 0; max-width: 260px; }
+.now-playing-title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Modal */
+.modal {
+  margin: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  padding: 20px 22px;
+  width: min(420px, 90vw);
+  box-shadow: var(--shadow);
+}
+.modal::backdrop { background: rgba(0,0,0,0.45); }
+.modal-title { font-weight: 700; font-size: 15px; margin-bottom: 6px; }
+.modal-body { color: var(--text-muted); font-size: 13px; margin-bottom: 18px; word-break: break-word; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Toasts */
+.toasts {
+  position: fixed; bottom: 70px; right: 20px;
+  display: flex; flex-direction: column; gap: 8px; z-index: 9999;
+  pointer-events: none;
+}
+.toast {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  max-width: 360px;
+  box-shadow: var(--shadow);
+  opacity: 0; transform: translateY(6px);
+  transition: opacity .2s, transform .2s;
+}
+.toast.show { opacity: 1; transform: none; }
+.toast.error { border-color: var(--danger); color: var(--danger); }
+
+/* Keyboard focus visibility */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Low-end PCs / reduced motion: no animations */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Converting has no meaningful percentage — show an indeterminate stripe. */
+.progress-bar.indeterminate { width: 35% !important; animation: indet 1.2s ease-in-out infinite; }
+@keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+
+/* USB health / repair */
+.notice.health { display: flex; flex-direction: column; gap: 8px; }
+.notice.health.bad { background: var(--danger-dim); border-color: rgba(255,95,109,0.35); color: var(--text); }
+.notice.health.ok { background: rgba(76,205,143,0.12); border-color: rgba(76,205,143,0.3); }
+.health-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.health-row .health-text { flex: 1; min-width: 200px; }
+.health-list { font-size: 12px; color: var(--text-muted); max-height: 160px; overflow: auto; padding-left: 18px; }
+.health-list li { margin: 2px 0; }
+.usb-indicator.warn { background: var(--danger); box-shadow: 0 0 6px var(--danger); }

@@ -22,7 +22,18 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
+
+      # Electrobun 2 fetches its SDK/toolchain (Hutch devkit) on first use;
+      # cache it so release builds don't re-download every time.
+      - name: Cache Electrobun devkit
+        uses: actions/cache@v4
+        with:
+          path: ~/.hutch
+          key: hutch-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Unit tests
+        run: bun test
 
       - name: Determine build environment
         id: build-env
@@ -36,15 +47,10 @@ jobs:
 
       - name: Build app
         shell: pwsh
-        run: |
-          if ("${{ steps.build-env.outputs.env }}" -eq "canary") {
-            bun run build:canary
-          } else {
-            bun run build:stable
-          }
+        run: bun run build:${{ steps.build-env.outputs.env }}
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
           draft: false

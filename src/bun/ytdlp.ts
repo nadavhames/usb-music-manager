@@ -1,331 +1,249 @@
 /**
- * yt-dlp wrapper.
+ * yt-dlp wrapper: search, preview URL, and download+convert to LOCAL staging.
  *
- * If yt-dlp is not found, the "Update yt-dlp" flow downloads the latest
- * release binary from GitHub into the app's managed bin directory.
- *
- * Key design decision: we resolve the binary to a full absolute path before
- * every Bun.spawn call. This avoids any reliance on PATH manipulation, which
- * is unreliable in Bun because the spawner may cache PATH at process start.
+ * Nothing here touches the USB stick. yt-dlp's fragments, .part files, the
+ * intermediate .webm/.m4a, the thumbnail and the ffmpeg re-mux for cover art
+ * all live on the local disk; only the finished MP3 is later copied to the
+ * stick in one sequential write (see usbWriter.ts).
  */
 
 import { join } from 'path';
-import { mkdirSync, chmodSync, existsSync } from 'fs';
+import { readdirSync, rmSync } from 'fs';
 import type { YoutubeSearchResult } from '../shared/types';
+import { CACHE_DIR, STAGING_DIR, WORK_DIR, ensureDir } from './paths';
+import { acquireTools, type ToolPaths } from './tools';
+import { runProcess, lastMeaningfulLine } from './proc';
 
-// --------------------------------------------------------------------------
-// Platform constants
-// --------------------------------------------------------------------------
-
-const IS_WIN   = process.platform === 'win32';
-const BIN_NAME = IS_WIN ? 'yt-dlp.exe' : 'yt-dlp';
-
-// --------------------------------------------------------------------------
-// Managed bin directory (app-owned, persists across sessions)
-// --------------------------------------------------------------------------
-
-function getManagedBinDir(): string {
-  const home = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '.';
-  return IS_WIN
-    ? join(process.env['APPDATA'] ?? join(home, 'AppData', 'Roaming'), 'usb-music-manager', 'bin')
-    : join(home, '.local', 'share', 'usb-music-manager', 'bin');
+export class YtdlpError extends Error {
+  constructor(message: string, readonly detail: string) { super(message); }
 }
 
-const MANAGED_BIN_DIR  = getManagedBinDir();
-const MANAGED_BIN_PATH = join(MANAGED_BIN_DIR, BIN_NAME);
+export class ToolsNotReadyError extends Error {
+  constructor() { super('The downloader is still being set up — this happens automatically, please wait a moment.'); }
+}
 
-// --------------------------------------------------------------------------
-// Binary resolution
-//
-// Always returns a full absolute path so Bun.spawn never has to search PATH.
-// Resolution order:
-//   1. App-managed copy  (~/.local/share/usb-music-manager/bin/yt-dlp)
-//   2. System PATH       (which yt-dlp / where yt-dlp)
-//   3. null              (not installed anywhere)
-// --------------------------------------------------------------------------
+/** Flags shared by every invocation. */
+function baseArgs(t: ToolPaths): string[] {
+  const args = [
+    '--ignore-config',          // a user's global yt-dlp config must not change our behaviour
+    '--no-warnings',
+    '--cache-dir', ensureDir(CACHE_DIR),
+    '--socket-timeout', '30',
+  ];
+  if (t.ffmpegDir) args.push('--ffmpeg-location', t.ffmpegDir);
+  // yt-dlp defaults to Deno; we ship Node.js LTS instead and point it there.
+  if (t.node) args.push('--js-runtimes', `node:${t.node}`);
+  return args;
+}
 
-async function resolvebin(): Promise<string | null> {
-  // 1. Managed copy (preferred — always use absolute path)
-  if (existsSync(MANAGED_BIN_PATH)) return MANAGED_BIN_PATH;
-
-  // 2. System installation — ask the shell where it is
-  try {
-    const whichCmd = IS_WIN ? ['where', BIN_NAME] : ['which', BIN_NAME];
-    const proc = Bun.spawn(whichCmd, { stdout: 'pipe', stderr: 'pipe' });
-    const [out, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      proc.exited,
-    ]);
-    if (code === 0) {
-      // `where` may return multiple lines; take the first
-      const resolved = out.trim().split('\n')[0].trim();
-      if (resolved) return resolved;
-    }
-  } catch { /* which/where not available — fall through */ }
-
-  return null;
+async function withTools<T>(fn: (t: ToolPaths) => Promise<T>): Promise<T> {
+  const t = acquireTools();
+  if (!t) throw new ToolsNotReadyError();
+  try { return await fn(t); } finally { t.release(); }
 }
 
 // --------------------------------------------------------------------------
-// GitHub release download
+// Friendly errors
 // --------------------------------------------------------------------------
 
-const GITHUB_RELEASE_BASE =
-  'https://github.com/yt-dlp/yt-dlp/releases/latest/download';
-
-function getGithubAssetUrl(): string {
-  if (IS_WIN) return `${GITHUB_RELEASE_BASE}/yt-dlp.exe`;
-  return `${GITHUB_RELEASE_BASE}/yt-dlp`;
-}
-
-/**
- * Download the latest yt-dlp binary from GitHub into the app's managed dir.
- * Returns the full absolute path to the installed binary.
- */
-async function installYtdlp(): Promise<string> {
-  const url = getGithubAssetUrl();
-  console.log(`[ytdlp] Downloading from ${url} …`);
-
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(
-      `GitHub download failed: HTTP ${response.status} ${response.statusText}\nURL: ${url}`
-    );
-  }
-
-  mkdirSync(MANAGED_BIN_DIR, { recursive: true });
-  const buffer = await response.arrayBuffer();
-  await Bun.write(MANAGED_BIN_PATH, buffer);
-
-  if (!IS_WIN) {
-    chmodSync(MANAGED_BIN_PATH, 0o755);
-  }
-
-  console.log(`[ytdlp] Installed → ${MANAGED_BIN_PATH}`);
-  return MANAGED_BIN_PATH;
-}
-
-// --------------------------------------------------------------------------
-// Core runner — always uses the full resolved path, never a bare name
-// --------------------------------------------------------------------------
-
-async function run(binPath: string, args: string[]): Promise<string> {
-  const proc = Bun.spawn([binPath, ...args], {
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  const [out, err, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  
-  if (code !== 0) throw new Error(err.trim() || `yt-dlp exited with code ${code}`);
-  return out;
-}
-
-/**
- * Resolve the binary (or throw a clear "not installed" error) then run it.
- * Used by all public helpers except downloadToUsb which needs the AbortSignal.
- */
-async function runAuto(args: string[]): Promise<string> {
-  const binPath = await resolvebin();
-  if (!binPath) {
-    throw new Error(
-      'yt-dlp is not installed. Open Settings and click "Update yt-dlp" to install it automatically.'
-    );
-  }
-  return run(binPath, args);
-}
-
-// --------------------------------------------------------------------------
-// Sanitize filenames
-// --------------------------------------------------------------------------
-
-export function sanitizeFilename(name: string): string {
-  return name
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200);
+export function friendlyError(stderr: string): string {
+  const s = stderr;
+  if (/confirm your age|age-restricted|inappropriate for some users/i.test(s)) return 'Age-restricted video — YouTube requires sign-in for this one.';
+  if (/not a bot|Sign in to confirm/i.test(s)) return 'YouTube is temporarily blocking downloads from this network. It will retry later.';
+  if (/Private video/i.test(s)) return 'This video is private.';
+  if (/Video unavailable|This video is not available|has been removed|account associated .* terminated/i.test(s)) return 'This video is no longer available on YouTube.';
+  if (/members-only|Join this channel/i.test(s)) return 'Members-only video — cannot be downloaded.';
+  if (/live event|is live|Premieres in/i.test(s)) return 'Live streams and premieres can’t be downloaded until they finish.';
+  if (/copyright|blocked it in your country|not available in your country/i.test(s)) return 'This video is blocked in your country.';
+  if (/getaddrinfo|Failed to resolve|Temporary failure in name resolution|Unable to connect|Network is unreachable|timed out|Connection reset|No route to host/i.test(s)) return 'Network problem — check your internet connection.';
+  if (/ffmpeg not found|ffprobe and ffmpeg not found|ffmpeg-location/i.test(s)) return 'MP3 converter is still being set up — will retry automatically.';
+  if (/No space left|ENOSPC|disk full/i.test(s)) return 'Your computer’s disk is full — free some space and retry.';
+  const line = lastMeaningfulLine(s).replace(/^ERROR:\s*/i, '').replace(/^\[[^\]]+\]\s*[\w-]+:\s*/, '');
+  return line || 'Download failed.';
 }
 
 // --------------------------------------------------------------------------
 // Search
 // --------------------------------------------------------------------------
 
-export async function searchYoutube(query: string): Promise<YoutubeSearchResult[]> {
-  const raw = await runAuto([
-    `ytsearch8:${query}`,
-    '--dump-json',
-    '--flat-playlist',
-    '--no-warnings',
-    '--skip-download',
-  ]);
+const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+let searchAbort: AbortController | null = null;
 
-  return raw
-    .split('\n')
-    .filter(Boolean)
-    .map(line => {
-      try {
-        const d = JSON.parse(line);
-        return {
-          id:          d.id ?? '',
-          title:       d.title ?? 'Unknown',
-          url:         d.url ?? `https://www.youtube.com/watch?v=${d.id}`,
-          thumbnail:   d.thumbnail ?? d.thumbnails?.[0]?.url ?? '',
-          duration:    formatDuration(d.duration),
-          channelName: d.uploader ?? d.channel ?? '',
-        } satisfies YoutubeSearchResult;
-      } catch {
-        return null;
-      }
-    })
-    .filter((r): r is YoutubeSearchResult => r !== null);
-}
-
-function formatDuration(seconds: number | undefined): string {
-  if (!seconds) return '';
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
-
-// --------------------------------------------------------------------------
-// Preview URL
-// --------------------------------------------------------------------------
-
-export async function getPreviewUrl(youtubeUrl: string): Promise<string> {
-  const url = await runAuto([
-    youtubeUrl,
-    '--get-url',
-    '-f', 'bestaudio[ext=m4a]/bestaudio',
-    '--no-warnings',
-  ]);
-  return url.trim();
-}
-
-// --------------------------------------------------------------------------
-// Download with progress callback
-// --------------------------------------------------------------------------
-
-export interface DownloadOptions {
-  youtubeUrl: string;
-  outputDir: string;
-  title: string;
-  onProgress: (progress: number) => void;
-  signal?: AbortSignal;
-}
-
-export async function downloadToUsb(opts: DownloadOptions): Promise<string> {
-  const { youtubeUrl, outputDir, title, onProgress, signal } = opts;
-
-  const binPath = await resolvebin();
-  if (!binPath) {
-    throw new Error(
-      'yt-dlp is not installed. Open Settings and click "Update yt-dlp" to install it.'
-    );
-  }
-
-  const safeTitle      = sanitizeFilename(title);
-  const outputTemplate = join(outputDir, `${safeTitle}.%(ext)s`);
-
-  const proc = Bun.spawn(
-    [
-      binPath,
-      youtubeUrl,
-      '-x',
-      '--audio-format', 'mp3',
-      '--audio-quality', '0',
-      '--embed-thumbnail',
-      '--add-metadata',
-      '--output', outputTemplate,
-      '--no-warnings',
-      '--newline',
-    ],
-    { stdout: 'pipe', stderr: 'pipe' }
-  );
-
-  signal?.addEventListener('abort', () => proc.kill());
-
-  const reader  = proc.stdout.getReader();
-  const decoder = new TextDecoder();
-  let buffer    = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      const pct = parseYtdlpProgress(line);
-      if (pct !== null) onProgress(pct);
-    }
-  }
-
-  onProgress(100);
-
-  const code = await proc.exited;
-  if (code !== 0 && !signal?.aborted) {
-    const errText = await new Response(proc.stderr).text();
-    throw new Error(errText.trim() || `yt-dlp exited with code ${code}`);
-  }
-
-  return `${join(outputDir, safeTitle)}.mp3`;
-}
-
-function parseYtdlpProgress(line: string): number | null {
-  const m = line.match(/\[download\]\s+([\d.]+)%/);
-  if (!m) return null;
-  return Math.min(100, parseFloat(m[1]));
-}
-
-// --------------------------------------------------------------------------
-// Version & update/install
-// --------------------------------------------------------------------------
-
-export async function getYtdlpVersion(): Promise<string> {
-  try {
-    const v = await runAuto(['--version']);
-    return v.trim();
-  } catch {
-    return 'not found';
-  }
+export function isUrl(q: string): boolean {
+  return /^https?:\/\//i.test(q.trim()) || /^(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(q.trim());
 }
 
 /**
- * Update yt-dlp or install it for the first time.
- *
- * Decision tree:
- *   Binary found  → run `yt-dlp -U` (self-update built into yt-dlp)
- *   Binary absent → download latest release from GitHub into managed bin dir
+ * Search YouTube, or — if the query is a link — list that video/playlist.
+ * Starting a new search kills the previous yt-dlp process (saves CPU on
+ * slow machines when the user types a new query quickly).
  */
-export async function updateYtdlp(): Promise<{ success: boolean; version?: string; error?: string }> {
-  try {
-    const binPath = await resolvebin();
+export async function searchYoutube(query: string): Promise<YoutubeSearchResult[]> {
+  searchAbort?.abort();
+  const ctrl = new AbortController();
+  searchAbort = ctrl;
 
-    if (!binPath) {
-      // ── Fresh install from GitHub ─────────────────────────────────────────
-      console.log('[ytdlp] Not found — downloading from GitHub …');
-      await installYtdlp();
-    } else {
-      // ── Self-update existing binary ───────────────────────────────────────
-      console.log(`[ytdlp] Found at ${binPath} — running self-update …`);
-      try {
-        await run(binPath, ['-U']);
-      } catch (e) {
-        // Some yt-dlp versions exit non-zero when already up to date
-        const msg = String(e);
-        if (!msg.includes('up to date') && !msg.includes('up-to-date')) throw e;
+  const q = query.trim();
+  const target = isUrl(q) ? (q.startsWith('http') ? q : `https://${q}`) : `ytsearch12:${q}`;
+  const isPlaylist = /[?&]list=/.test(target) && !/[?&]v=/.test(target);
+
+  return withTools(async t => {
+    const args = [...baseArgs(t), target, '--dump-json', '--flat-playlist', '--skip-download'];
+    if (isUrl(q)) args.push(isPlaylist ? '--yes-playlist' : '--no-playlist', '--playlist-end', '200');
+    const res = await runProcess([t.ytdlp, ...args], { signal: ctrl.signal, timeoutMs: 90_000 });
+    if (ctrl.signal.aborted) return [];
+    if (res.code !== 0 && !res.stdout.trim()) throw new YtdlpError(friendlyError(res.stderrTail), res.stderrTail);
+    return res.stdout.split('\n').map(parseResult).filter((r): r is YoutubeSearchResult => r !== null);
+  }).finally(() => { if (searchAbort === ctrl) searchAbort = null; });
+}
+
+function parseResult(line: string): YoutubeSearchResult | null {
+  if (!line.trim()) return null;
+  try {
+    const d = JSON.parse(line) as Record<string, unknown>;
+    const id = String(d['id'] ?? '');
+    if (!id) return null;
+    const isYt = YT_ID.test(id);
+    const url = isYt ? `https://www.youtube.com/watch?v=${id}` : String(d['webpage_url'] ?? d['url'] ?? '');
+    if (!url) return null;
+    const thumbs = d['thumbnails'] as { url?: string }[] | undefined;
+    return {
+      id,
+      title: String(d['title'] ?? 'Unknown'),
+      url,
+      thumbnail: isYt ? `https://i.ytimg.com/vi/${id}/mqdefault.jpg` : String(d['thumbnail'] ?? thumbs?.[thumbs.length - 1]?.url ?? ''),
+      duration: formatDuration(typeof d['duration'] === 'number' ? d['duration'] : undefined),
+      channelName: String(d['channel'] ?? d['uploader'] ?? ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function formatDuration(seconds: number | undefined): string {
+  if (!seconds || !Number.isFinite(seconds)) return '';
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+// --------------------------------------------------------------------------
+// Preview
+// --------------------------------------------------------------------------
+
+const previewCache = new Map<string, { url: string; at: number }>();
+let previewAbort: AbortController | null = null;
+
+export async function getPreviewUrl(youtubeUrl: string): Promise<string> {
+  const hit = previewCache.get(youtubeUrl);
+  // googlevideo URLs are valid for ~6 h; reuse for 1 h.
+  if (hit && Date.now() - hit.at < 3_600_000) return hit.url;
+
+  previewAbort?.abort();
+  const ctrl = new AbortController();
+  previewAbort = ctrl;
+
+  return withTools(async t => {
+    const res = await runProcess(
+      [t.ytdlp, ...baseArgs(t), youtubeUrl, '--no-playlist', '--get-url', '-f', 'bestaudio[ext=m4a]/bestaudio/best'],
+      { signal: ctrl.signal, timeoutMs: 60_000 },
+    );
+    if (ctrl.signal.aborted) throw new Error('Preview cancelled');
+    const url = res.stdout.trim().split('\n')[0]?.trim() ?? '';
+    if (res.code !== 0 || !url) throw new YtdlpError(friendlyError(res.stderrTail), res.stderrTail);
+    previewCache.set(youtubeUrl, { url, at: Date.now() });
+    if (previewCache.size > 50) previewCache.delete(previewCache.keys().next().value!);
+    return url;
+  });
+}
+
+// --------------------------------------------------------------------------
+// Download → local staging
+// --------------------------------------------------------------------------
+
+export interface DownloadOptions {
+  id: string;
+  youtubeUrl: string;
+  signal: AbortSignal;
+  onProgress: (stage: 'downloading' | 'converting', pct: number) => void;
+}
+
+export function stagingDirFor(id: string): string { return join(STAGING_DIR, id); }
+export function workDirFor(id: string): string { return join(WORK_DIR, id); }
+
+export function findStagedFile(id: string): string | null {
+  try {
+    const f = readdirSync(stagingDirFor(id)).find(n => n.toLowerCase().endsWith('.mp3'));
+    return f ? join(stagingDirFor(id), f) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function cleanupItemFiles(id: string): void {
+  rmSync(workDirFor(id), { recursive: true, force: true });
+  rmSync(stagingDirFor(id), { recursive: true, force: true });
+}
+
+/**
+ * Download + convert to MP3 into STAGING_DIR/<id>/. Returns the MP3 path.
+ * Throws YtdlpError (with friendly message + raw detail) on failure.
+ */
+export async function downloadToStaging(opts: DownloadOptions): Promise<string> {
+  const { id, youtubeUrl, signal, onProgress } = opts;
+  cleanupItemFiles(id);
+  const out = ensureDir(stagingDirFor(id));
+  const work = ensureDir(workDirFor(id));
+
+  return withTools(async t => {
+    if (!t.ffmpegDir || !t.node) throw new ToolsNotReadyError();
+    let stage: 'downloading' | 'converting' = 'downloading';
+    let finalPath = '';
+
+    const res = await runProcess([
+      t.ytdlp, ...baseArgs(t), youtubeUrl,
+      '--no-playlist',
+      '-f', 'bestaudio/best',
+      '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+      '--embed-thumbnail', '--convert-thumbnails', 'jpg',
+      '--embed-metadata',
+      '--no-mtime',
+      '--retries', '10', '--fragment-retries', '10',
+      '-P', `home:${out}`, '-P', `temp:${work}`,
+      '-o', 'audio.%(ext)s',
+      '--newline', '--progress',
+      '--progress-template', 'download:UMMPROG %(progress._percent_str)s',
+      '--print', 'after_move:UMMFILE %(filepath)s',
+    ], {
+      signal,
+      // Converting long videos on a slow CPU prints nothing for a while.
+      idleTimeoutMs: 15 * 60_000,
+      // With --print, yt-dlp sends progress to stderr — parse both streams.
+      onStderrLine: line => onLine(line),
+      onStdoutLine: line => onLine(line),
+    });
+    function onLine(line: string): void {
+      if (line.startsWith('UMMPROG')) {
+        const pct = parseFloat(line.slice(7).replace('%', '').trim());
+        if (Number.isFinite(pct)) {
+          onProgress('downloading', Math.min(100, pct));
+          if (pct >= 100 && stage === 'downloading') { stage = 'converting'; onProgress('converting', 0); }
+        }
+      } else if (line.startsWith('UMMFILE ')) {
+        finalPath = line.slice(8).trim();
       }
     }
 
-    const version = await getYtdlpVersion();
-    return { success: true, version };
-  } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    console.error('[ytdlp] Update/install failed:', error);
-    return { success: false, error };
-  }
+    rmSync(work, { recursive: true, force: true });
+    if (signal.aborted) { cleanupItemFiles(id); throw new Error('Cancelled'); }
+    if (res.code !== 0) {
+      cleanupItemFiles(id);
+      throw new YtdlpError(friendlyError(res.stderrTail), res.stderrTail);
+    }
+    const mp3 = (finalPath && finalPath.toLowerCase().endsWith('.mp3') ? finalPath : null) ?? findStagedFile(id);
+    if (!mp3) { cleanupItemFiles(id); throw new YtdlpError('Conversion to MP3 failed.', res.stderrTail); }
+    return mp3;
+  });
 }

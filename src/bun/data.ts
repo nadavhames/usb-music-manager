@@ -1,0 +1,121 @@
+/**
+ * Persisted user data: settings and the "every song ever downloaded" backup
+ * list. Both use the crash-safe JsonStore (atomic writes + .bak fallback +
+ * validation), and both are cached in memory — nothing re-reads the disk on
+ * every request like the old code did.
+ */
+
+import { join } from 'path';
+import type { BackupSong, Theme } from '../shared/types';
+import { DATA_DIR } from './paths';
+import { JsonStore, isObj, str } from './store';
+
+// --------------------------------------------------------------------------
+// Settings
+// --------------------------------------------------------------------------
+
+export interface PersistedSettings {
+  theme: Theme;
+  /** Drive the user picked when several removable drives are attached. */
+  selectedDriveId?: string;
+  /** Volumes this app has written songs to (helps the health check). */
+  knownDriveIds?: string[];
+}
+
+const THEMES: Theme[] = ['dark', 'light', 'system'];
+
+function normalizeSettings(raw: unknown): PersistedSettings | null {
+  if (!isObj(raw)) return null;
+  const theme = str(raw['theme']);
+  return {
+    theme: theme && (THEMES as string[]).includes(theme) ? (theme as Theme) : 'system',
+    selectedDriveId: str(raw['selectedDriveId']),
+    knownDriveIds: Array.isArray(raw['knownDriveIds'])
+      ? (raw['knownDriveIds'] as unknown[]).filter((x): x is string => typeof x === 'string').slice(-50)
+      : undefined,
+  };
+}
+
+export const settings = new JsonStore<PersistedSettings>(
+  join(DATA_DIR, 'settings.json'),
+  () => ({ theme: 'system' }),
+  normalizeSettings,
+);
+
+// --------------------------------------------------------------------------
+// Backup list
+// --------------------------------------------------------------------------
+
+function normalizeBackup(raw: unknown): BackupSong[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: BackupSong[] = [];
+  const seen = new Set<string>();
+  for (const r of raw) {
+    if (!isObj(r)) continue; // drop junk entries but keep the rest
+    const youtubeUrl = str(r['youtubeUrl']);
+    const title = str(r['title']);
+    if (!youtubeUrl || !title) continue;
+    const key = videoKey(youtubeUrl);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const at = str(r['downloadedAt']);
+    out.push({
+      id: str(r['id']) ?? crypto.randomUUID(),
+      title,
+      youtubeUrl,
+      filename: str(r['filename']) ?? `${title}.mp3`,
+      thumbnail: str(r['thumbnail']),
+      downloadedAt: at && !Number.isNaN(Date.parse(at)) ? at : new Date(0).toISOString(),
+    });
+  }
+  return out;
+}
+
+export const backup = new JsonStore<BackupSong[]>(join(DATA_DIR, 'backup.json'), () => [], normalizeBackup);
+
+/** Normalise YouTube URL variants to the video id for de-duplication. */
+export function videoKey(url: string): string {
+  const m = url.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1]! : url.trim();
+}
+
+export function getBackupList(): BackupSong[] {
+  return [...backup.get()].sort((a, b) => Date.parse(b.downloadedAt) - Date.parse(a.downloadedAt));
+}
+
+export function addToBackup(song: Omit<BackupSong, 'id' | 'downloadedAt'>): void {
+  backup.update(list => {
+    const key = videoKey(song.youtubeUrl);
+    const existing = list.find(s => videoKey(s.youtubeUrl) === key);
+    if (existing) {
+      existing.downloadedAt = new Date().toISOString();
+      existing.filename = song.filename;
+      if (song.thumbnail) existing.thumbnail = song.thumbnail;
+      return;
+    }
+    list.unshift({ ...song, id: crypto.randomUUID(), downloadedAt: new Date().toISOString() });
+  }, { immediate: true });
+}
+
+export function removeFromBackup(id: string): void {
+  backup.update(list => list.filter(s => s.id !== id), { immediate: true });
+}
+
+export function findBackup(ids: string[]): BackupSong[] {
+  const set = new Set(ids);
+  return backup.get().filter(s => set.has(s.id));
+}
+
+/** Correct stored file names to what is actually on the stick. */
+export function applyHistoryFixes(fixes: { id: string; filename: string }[]): void {
+  if (!fixes.length) return;
+  const byId = new Map(fixes.map(f => [f.id, f.filename]));
+  backup.update(list => { for (const s of list) { const f = byId.get(s.id); if (f) s.filename = f; } }, { immediate: true });
+}
+
+export function rememberDrive(id: string): void {
+  if (!id.startsWith('vol-') && !id.startsWith('uuid-')) return;
+  const cur = settings.get().knownDriveIds ?? [];
+  if (cur.includes(id)) return;
+  settings.update(s => { s.knownDriveIds = [...cur, id].slice(-50); });
+}

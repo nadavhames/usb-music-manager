@@ -1,24 +1,24 @@
 # Electrobun Project
 
-This is an Electrobun desktop application.
+This is an Electrobun 2 desktop application (Bun main process + system webview).
 
 IMPORTANT: Electrobun is NOT Electron. Do not use Electron APIs or patterns.
 
 ## Documentation
 
-Full API reference: https://blackboard.sh/electrobun/llms.txt
-Getting started: https://blackboard.sh/electrobun/docs/
+Docs: https://docs.electrobun.dev/electrobun/
+Project design notes: docs/ARCHITECTURE.md
 
 ## Quick Reference
 
-Import patterns:
+Electrobun 2 SDKs are NOT in node_modules: the `electrobun` npm package is a
+small launcher that downloads the matching "Hutch" devkit and projects the SDK
+into `.hutch/devkit`. Run `bunx electrobun prepare` (or `dev`/`build`) first.
+
+Import patterns (unchanged from 1.x):
 - Main process (Bun): `import { BrowserWindow } from "electrobun/bun"`
 - Browser context: `import { Electroview } from "electrobun/view"`
 
 Use `views://` URLs to load bundled assets (e.g., `url: "views://mainview/index.html"`).
 Views must be configured in `electrobun.config.ts` to be built and copied into the bundle.
-
-## About
-
-Electrobun is built by Blackboard (https://blackboard.sh), an innovation lab building
-tools and funding teams that define the next generation of technology.
+`Updater.getLocallocalInfo()` is deprecated in 2.x — use `Updater.getLocalInfo()`.
