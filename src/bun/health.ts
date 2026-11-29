@@ -207,15 +207,19 @@ export async function checkUsbHealth(
   }
 
   // ---- Fragments saved by a previous chkdsk -------------------------------
+  // chkdsk on FAT saves lost chains as File<nnnn>.chk in the root (per
+  // Microsoft's docs); some Windows versions use FOUND.<nnn>\ folders.
   const recoverable: string[] = [];
+  const chkFiles: string[] = rootNames.filter(n => /^file\d{4}\.chk$/i.test(n));
   for (const dir of rootNames.filter(n => /^FOUND\.\d{3}$/i.test(n))) {
-    let files: string[] = [];
-    try { files = await readdir(join(root, dir)); } catch { fsErrors = true; continue; }
-    for (const f of files.filter(x => /\.chk$/i.test(x)).slice(0, 2000)) {
+    try { chkFiles.push(...(await readdir(join(root, dir))).filter(x => /\.chk$/i.test(x)).map(f => `${dir}/${f}`)); }
+    catch { fsErrors = true; }
+  }
+  {
+    for (const rel of chkFiles.slice(0, 2000)) {
       if (signal.aborted) break;
-      const rel = `${dir}/${f}`;
       try {
-        const fh = await open(join(root, dir, f), 'r');
+        const fh = await open(join(root, rel), 'r');
         try {
           const head = await readAt(fh, 0, 4096);
           if (head.toString('latin1', 0, 3) === 'ID3' || hasMp3Sync(head.subarray(0, 512))) recoverable.push(rel);

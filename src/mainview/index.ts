@@ -421,7 +421,7 @@ function startRepair(): void {
   const u = state.usb;
   const needsAdmin = u.drive?.readable === false || u.health?.fsErrors || u.health?.state === 'unreadable';
   const body = needsAdmin
-    ? 'The app will run Windows’ own disk repair on this USB, then clean up leftovers and replace damaged songs. Windows will ask for permission — choose “Yes”. Keep the USB plugged in.'
+    ? 'The app will run Windows’ own disk repair (chkdsk) on this USB, then clean up leftovers and replace damaged songs. Windows will ask for permission — choose “Yes”. Keep the USB plugged in. Note: fixing the file system can lose parts of files that are already damaged; anything Windows saves is recovered as “Recovered song …”, and damaged songs from your History are downloaded again.'
     : 'The app will remove leftover temporary files, recover song fragments and re-download damaged songs. Your good songs are not touched.';
   void confirmDialog('Repair this USB?', body, 'Repair').then(okd => {
     if (!okd) return;
@@ -479,9 +479,10 @@ function playPreview(url: string, title: string, thumb: string): void {
   api.previewUrl(url)
     .then(res => {
       if (state.player.key !== url) return; // user moved on
-      if (!res.url) { el('player-label').textContent = 'Preview unavailable'; toast(res.error ?? 'Preview unavailable', 'error'); return; }
+      const s = state.settings;
+      if (!res.path || !s) { el('player-label').textContent = 'Preview unavailable'; toast(res.error ?? 'Preview unavailable', 'error'); return; }
       el('player-label').textContent = 'Preview';
-      player().src = res.url;
+      player().src = `http://127.0.0.1:${s.fileServerPort}/${s.fileServerToken}/${res.path}`;
       player().play().catch(() => { /* user can press play */ });
     })
     .catch(e => { el('player-label').textContent = 'Preview failed'; toast(errMsg(e), 'error'); });
@@ -972,7 +973,8 @@ function bindEvents(): void {
   });
   player().addEventListener('ended', () => { if (state.player.kind === 'usb') markPlaying(); });
   player().addEventListener('error', () => {
-    if (state.player.kind && player().getAttribute('src')) toast('Could not play this file.', 'error');
+    if (!state.player.kind || !player().getAttribute('src')) return;
+    toast(state.player.kind === 'preview' ? 'This preview can’t be played.' : 'Could not play this file.', 'error');
   });
 
   // ── Downloads ──

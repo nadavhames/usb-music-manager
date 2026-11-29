@@ -20,7 +20,7 @@ import { settings, backup, getBackupList, removeFromBackup, findBackup } from '.
 import { fastDetection } from './usb';
 import { resolveOnDrive } from './usbWriter';
 import { UsbController } from './usbController';
-import { searchYoutube, getPreviewUrl } from './ytdlp';
+import { searchYoutube, getPreview, getCachedPreviewByKey, previewKey } from './ytdlp';
 import { getToolsStatus, onToolsStatus, runToolMaintenance, stopToolMaintenance } from './tools';
 import { boostSelf } from './winapi';
 import {
@@ -99,6 +99,35 @@ const MIME: Record<string, string> = {
   '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.opus': 'audio/ogg', '.wma': 'audio/x-ms-wma',
 };
 
+// Don't let WebView2 copy songs into its disk cache (pointless local disk
+// writes and space on a slow PC; the file is right there on the stick).
+const NO_CACHE = { 'Cache-Control': 'no-store' };
+
+/**
+ * YouTube previews are streamed through here: the stream URLs yt-dlp gets
+ * often only work with the headers it negotiated, which the webview can't
+ * send. Passes the player's Range header through (fast start + seeking),
+ * buffers nothing, stores nothing, and stops when the player stops.
+ */
+async function proxyPreview(req: Request, key: string): Promise<Response> {
+  const info = getCachedPreviewByKey(key);
+  if (!info) return new Response('Preview expired', { status: 404 });
+  const headers: Record<string, string> = { ...info.headers };
+  const range = req.headers.get('range');
+  if (range) headers['Range'] = range;
+  try {
+    const upstream = await fetch(info.mediaUrl, { headers, signal: req.signal });
+    const out = new Headers(NO_CACHE);
+    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+      const v = upstream.headers.get(h);
+      if (v) out.set(h, v);
+    }
+    return new Response(upstream.body, { status: upstream.status, headers: out });
+  } catch {
+    return new Response('Upstream failed', { status: 502 });
+  }
+}
+
 const fileServer = Bun.serve({
   hostname: '127.0.0.1',
   port: 0,
@@ -106,6 +135,7 @@ const fileServer = Bun.serve({
     const url = new URL(req.url);
     const prefix = `/${FILE_TOKEN}/`;
     if (!url.pathname.startsWith(prefix)) return new Response('Forbidden', { status: 403 });
+    if (url.pathname.startsWith(`${prefix}preview/`)) return proxyPreview(req, url.pathname.slice(prefix.length + 8));
     const drive = usb.writableDrive();
     if (!drive) return new Response('No USB', { status: 404 });
 
@@ -128,10 +158,10 @@ const fileServer = Bun.serve({
       if (start > end || start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
       return new Response(file.slice(start, end + 1), {
         status: 206,
-        headers: { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) },
+        headers: { ...NO_CACHE, 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) },
       });
     }
-    return new Response(file, { headers: { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': String(size) } });
+    return new Response(file, { headers: { ...NO_CACHE, 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': String(size) } });
   },
 });
 
@@ -167,8 +197,10 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
         catch (e) { return { results: [], error: userMessage(e, 'search') }; }
       },
       async getYoutubePreviewUrl({ youtubeUrl }) {
-        try { return { url: await getPreviewUrl(youtubeUrl) }; }
-        catch (e) { return { url: '', error: userMessage(e, 'preview') }; }
+        try {
+          await getPreview(youtubeUrl);
+          return { path: `preview/${previewKey(youtubeUrl)}` };
+        } catch (e) { return { url: '', error: userMessage(e, 'preview') }; }
       },
 
       // ── Queue ──

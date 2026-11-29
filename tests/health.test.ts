@@ -113,6 +113,15 @@ describe('USB health check + repair (old-version stick)', () => {
     expect(historyFixes).toEqual([]);
   });
 
+  test('recovers chkdsk fragments saved in the root as FILEnnnn.CHK', async () => {
+    const { root, drive } = stick();
+    writeFileSync(join(root, 'FILE0003.CHK'), goodMp3());
+    const { health } = await checkUsbHealth(drive, [], 0, [], [], new AbortController().signal);
+    expect(health.recoverable).toEqual(['FILE0003.CHK']);
+    await repairUsb(drive, health, { setStep: () => {}, redetect: async () => drive, recheck: async () => health, requeueReplacements: () => 0 });
+    expect(readdirSync(root)).toEqual(['Recovered song 01.mp3']);
+  });
+
   test('a clean stick reports ok and never flags the user’s own files', async () => {
     const { root, drive } = stick();
     writeFileSync(join(root, 'Song.mp3'), goodMp3());

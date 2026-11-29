@@ -154,16 +154,50 @@ export function formatDuration(seconds: number | undefined): string {
 
 // --------------------------------------------------------------------------
 // Preview
+//
+// One yt-dlp run per preview (`-j` = metadata only, nothing downloaded):
+//  - picks YouTube's standard 128 kbit/s AAC stream (format 140), plain HTTPS
+//    only (HLS playlists can't play in <audio>) — quick to start on slow
+//    connections and cheap to decode in WebView2;
+//  - keeps the extracted info JSON, so if the user then adds the song the
+//    download skips a second full YouTube extraction (`--load-info-json`) —
+//    that's several seconds of CPU per song on a slow PC;
+//  - keeps the stream URL + the HTTP headers yt-dlp negotiated. The webview
+//    always plays previews THROUGH our local server (index.ts proxyPreview):
+//    YouTube stream URLs from the clients yt-dlp uses often only work with
+//    those exact headers, which a webview can't send. The proxy passes Range
+//    through (seeking works), stores nothing, and costs ~16 KB/s of copying.
 // --------------------------------------------------------------------------
 
-const previewCache = new Map<string, { url: string; at: number }>();
+export interface PreviewInfo {
+  mediaUrl: string;
+  headers: Record<string, string>;
+  infoPath: string;
+  at: number;
+}
+
+const INFO_TTL = 60 * 60_000; // googlevideo URLs live ~6 h; stay well inside that
+const previewCache = new Map<string, PreviewInfo>(); // key: videoKey
 let previewAbort: AbortController | null = null;
 
-export async function getPreviewUrl(youtubeUrl: string): Promise<string> {
+export function previewKey(url: string): string {
+  return url.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/)?.[1] ?? Bun.hash(url).toString(36);
+}
+
+export function getCachedPreview(youtubeUrl: string): PreviewInfo | null {
+  const hit = previewCache.get(previewKey(youtubeUrl));
+  return hit && Date.now() - hit.at < INFO_TTL ? hit : null;
+}
+
+export function getCachedPreviewByKey(key: string): PreviewInfo | null {
+  const hit = previewCache.get(key);
+  return hit && Date.now() - hit.at < INFO_TTL ? hit : null;
+}
+
+export async function getPreview(youtubeUrl: string): Promise<PreviewInfo> {
   const url = assertSafeUrl(youtubeUrl);
-  const hit = previewCache.get(url);
-  // googlevideo URLs are valid for ~6 h; reuse for 1 h.
-  if (hit && Date.now() - hit.at < 3_600_000) return hit.url;
+  const cached = getCachedPreview(url);
+  if (cached) return cached;
 
   previewAbort?.abort();
   const ctrl = new AbortController();
@@ -171,17 +205,45 @@ export async function getPreviewUrl(youtubeUrl: string): Promise<string> {
 
   return withTools(async t => {
     const res = await runProcess(
-      [t.ytdlp, ...baseArgs(t), '--no-playlist', '--get-url', '-f', 'bestaudio[ext=m4a]/bestaudio/best', '--', url],
+      [t.ytdlp, ...baseArgs(t), '--no-playlist', '-j', '-f', '140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/best[protocol=https]', '--', url],
       { signal: ctrl.signal, timeoutMs: 60_000 },
     );
     if (ctrl.signal.aborted) throw new AppError('cancelled', 'Preview cancelled.');
-    const media = res.stdout.trim().split('\n')[0]?.trim() ?? '';
-    if (res.code !== 0 || !media) throw classifyFailure(res.stderrTail, 'Preview unavailable.');
-    previewCache.set(url, { url: media, at: Date.now() });
-    if (previewCache.size > 50) previewCache.delete(previewCache.keys().next().value!);
-    return media;
+    if (res.code !== 0 || !res.stdout.trim()) throw classifyFailure(res.stderrTail, 'Preview unavailable.');
+
+    let info: Record<string, unknown>;
+    try { info = JSON.parse(res.stdout.trim().split('\n')[0]!) as Record<string, unknown>; }
+    catch { throw new AppError('internal', 'Preview unavailable.', 'yt-dlp returned unreadable JSON'); }
+
+    // Selected single format → top-level url/http_headers; be defensive anyway.
+    const fmt = (info['requested_formats'] as Record<string, unknown>[] | undefined)?.[0]
+      ?? (info['formats'] as Record<string, unknown>[] | undefined)?.find(f => f['format_id'] === info['format_id'])
+      ?? info;
+    const mediaUrl = String(info['url'] ?? fmt['url'] ?? '');
+    const protocol = String(info['protocol'] ?? fmt['protocol'] ?? 'https');
+    if (!/^https:\/\//.test(mediaUrl) || !/^https?$/.test(protocol)) throw new AppError('video', 'Preview unavailable for this video.');
+    const headers = Object.fromEntries(Object.entries((info['http_headers'] ?? fmt['http_headers'] ?? {}) as Record<string, unknown>)
+      .filter(([, v]) => typeof v === 'string')) as Record<string, string>;
+
+    const infoPath = join(ensureDir(join(CACHE_DIR, 'info')), `${previewKey(url)}.json`);
+    await Bun.write(infoPath, res.stdout.trim().split('\n')[0]!);
+    const entry: PreviewInfo = { mediaUrl, headers, infoPath, at: Date.now() };
+    previewCache.set(previewKey(url), entry);
+    pruneInfoCache();
+    return entry;
   });
 }
+
+/** Keep the in-memory and on-disk info caches small. */
+function pruneInfoCache(): void {
+  for (const [k, v] of previewCache) {
+    if (Date.now() - v.at > INFO_TTL || previewCache.size > 50) {
+      previewCache.delete(k);
+      try { rmSync(v.infoPath, { force: true }); } catch { /* ignore */ }
+    }
+  }
+}
+
 
 // --------------------------------------------------------------------------
 // Download → local staging
@@ -232,8 +294,25 @@ export function sweepOrphans(liveIds: Set<string>): void {
  * Throws an AppError on failure (partial files are removed).
  */
 export async function downloadToStaging(opts: DownloadOptions): Promise<string> {
-  const { id, signal, onProgress } = opts;
   const url = assertSafeUrl(opts.youtubeUrl);
+  const cached = getCachedPreview(url);
+  if (cached) {
+    // Re-use the extraction done for the preview (undocumented-but-standard
+    // yt-dlp usage: -j output fed to --load-info-json). Any failure → do a
+    // normal extraction; never let the optimisation cost the user a song.
+    try {
+      return await runDownload(opts, ['--load-info-json', cached.infoPath]);
+    } catch (e) {
+      if (opts.signal.aborted || (e instanceof AppError && e.code === 'tools-not-ready')) throw e;
+      console.warn('[ytdlp] cached info failed, re-extracting:', e instanceof Error ? e.message : e);
+      previewCache.delete(previewKey(url));
+    }
+  }
+  return runDownload(opts, ['--', url]);
+}
+
+async function runDownload(opts: DownloadOptions, source: string[]): Promise<string> {
+  const { id, signal, onProgress } = opts;
   cleanupItemFiles(id);
   const out = ensureDir(stagingDirFor(id));
   const work = ensureDir(workDirFor(id));
@@ -268,7 +347,7 @@ export async function downloadToStaging(opts: DownloadOptions): Promise<string> 
       '--newline', '--progress',
       '--progress-template', 'download:UMMPROG %(progress._percent_str)s',
       '--print', 'after_move:UMMFILE %(filepath)s',
-      '--', url,
+      ...source,
     ], {
       signal,
       // Converting long videos on a slow CPU prints nothing for a while.

@@ -140,7 +140,7 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
       } catch { /* ignore */ }
     }
     // Remove now-empty FOUND.xxx folders.
-    for (const dir of new Set(h.recoverable.map(r => r.split('/')[0]!))) {
+    for (const dir of new Set(h.recoverable.filter(r => r.includes('/')).map(r => r.split('/')[0]!))) {
       try { if (!(await readdir(join(root, dir))).length) await rmdir(join(root, dir)); } catch { /* ignore */ }
     }
     if (n) done.push(`recovered ${n} song fragment${n === 1 ? '' : 's'} (named “Recovered song …”)`);

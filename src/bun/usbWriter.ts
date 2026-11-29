@@ -19,7 +19,7 @@
  * removed automatically the next time the stick is plugged in.
  */
 
-import { open, rename, stat, unlink, readdir } from 'fs/promises';
+import { open, rename, stat, unlink, readdir, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join, extname, resolve, sep, dirname, basename } from 'path';
 import { IS_WIN } from './paths';
@@ -96,9 +96,10 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
   }
 
   const replacing = opts.replaceRelPath ? resolveOnDrive(root, opts.replaceRelPath) : null;
-  const dir = replacing ? dirname(replacing) : root;
-  const tmpName = `${replacing ? basename(replacing) : `${sanitizeFilename(title)}.mp3`}${PARTIAL_SUFFIX}`;
-  const tmpPath = join(dir, tmpName);
+  const dir = replacing ? dirname(replacing) : await songFolder(drive);
+  // Decide the final name FIRST; the temp file is named after it.
+  const finalName = replacing ? basename(replacing) : await uniqueTarget(dir, sanitizeFilename(title));
+  const tmpPath = join(dir, finalName + PARTIAL_SUFFIX);
 
   const input = await open(src, 'r');
   let output: Awaited<ReturnType<typeof open>> | null = null;
@@ -130,16 +131,17 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
     const written = (await stat(tmpPath).catch(e => { throw usbFsError(e); })).size;
     if (written !== size) throw new AppError('usb-io', 'Copy verification failed — the USB may be damaged. Try “Repair USB”.', `${written} of ${size} bytes`);
 
-    let finalPath: string;
+    let finalPath = join(dir, finalName);
     if (replacing) {
       // New copy is safe on the stick; only now remove the damaged one.
       try { await unlink(replacing); } catch { /* already gone */ }
-      finalPath = existsSync(replacing) ? join(dir, await uniqueTarget(dir, basename(replacing, extname(replacing)))) : replacing;
-    } else {
-      finalPath = join(dir, await uniqueTarget(dir, sanitizeFilename(title)));
+    }
+    if (existsSync(finalPath)) {
+      // Damaged file couldn't be removed, or something else took the name meanwhile.
+      finalPath = join(dir, await uniqueTarget(dir, `${basename(finalName, extname(finalName))} (new)`));
     }
     await rename(tmpPath, finalPath).catch(e => { throw usbFsError(e); });
-    if (!IS_WIN) await fsyncDir(dir);
+    await flushMetadata(finalPath, dir);
     return relativeOnDrive(root, finalPath);
   } catch (e) {
     try { await output?.close(); } catch { /* ignore */ }
@@ -154,8 +156,33 @@ function relativeOnDrive(root: string, full: string): string {
   return full.slice(resolve(root).replace(/[\\/]+$/, '').length + 1).split(sep).join('/');
 }
 
-async function fsyncDir(dir: string): Promise<void> {
-  try { const h = await open(dir, 'r'); await h.sync(); await h.close(); } catch { /* not supported everywhere */ }
+/**
+ * Windows caches file-system metadata (directory entries, the FAT) even when
+ * file data is written through — "to store any metadata changes to disk, the
+ * file must either be flushed or be opened with FILE_FLAG_WRITE_THROUGH"
+ * (Microsoft, File Caching). The data was flushed before the rename; flush
+ * again afterwards so the rename itself reaches the stick. FlushFileBuffers
+ * needs a writable handle, hence 'r+'. On Linux, fsync the directory.
+ */
+async function flushMetadata(file: string, dir: string): Promise<void> {
+  try {
+    const h = await open(IS_WIN ? file : dir, IS_WIN ? 'r+' : 'r');
+    try { await h.sync(); } finally { await h.close(); }
+  } catch (e) {
+    console.warn('[usb] metadata flush failed (data is already flushed):', (e as Error).message);
+  }
+}
+
+/**
+ * Where new songs go. The root normally (what car stereos expect), except on
+ * FAT16 — sticks ≤ 2 GB — whose root folder holds only 512 entries (a long
+ * file name uses several), so copies would fail with space still free.
+ */
+async function songFolder(drive: DriveInternal): Promise<string> {
+  if (drive.fsType.toUpperCase() !== 'FAT') return drive.path;
+  const dir = join(drive.path, 'Music');
+  await mkdir(dir, { recursive: true }).catch(e => { throw usbFsError(e); });
+  return dir;
 }
 
 // --------------------------------------------------------------------------
