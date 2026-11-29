@@ -113,25 +113,25 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
 
   // 1. File system
   if (h.state === 'unreadable' || h.fsErrors) {
-    deps.setStep('Checking and fixing the USB’s file system (Windows will ask for permission)…');
+    deps.setStep('Fixing the USB’s file system (Windows asks for permission)…');
     const fs = await fileSystemRepair(d);
     if (fs.cancelled) {
-      return { success: false, cancelled: true, summary: 'Repair needs your permission. Click Repair again and choose “Yes” when Windows asks.' };
+      return { success: false, cancelled: true, summary: 'Repair needs your permission. Choose Repair USB again, then “Yes” when Windows asks.' };
     }
     const after = await deps.redetect();
     if (after.state === 'absent') {
-      throw new AppError('usb-absent', 'The USB was unplugged during the repair. Plug it back in — the app will check it again.');
+      throw new AppError('usb-absent', 'The USB was unplugged during the repair. Plug it back in and the app checks it again.');
     }
     if (after.state === 'unreadable') {
       return {
         success: false, needsFormat: true,
-        summary: 'Windows couldn’t repair this USB’s file system, so the songs on it can’t be read. ' +
-          'Formatting would make it usable again (it erases everything on it).',
+        summary: 'Windows couldn’t repair this USB’s file system, so its songs can’t be read. ' +
+          'Formatting makes it usable again, but erases everything on it.',
       };
     }
     d = after.drive;
     if (fs.ok) done.push('fixed file-system errors');
-    else partial = 'Windows’ disk check couldn’t fix every error — if problems remain, copy anything important off the USB.';
+    else partial = 'Windows couldn’t fix every error. If problems remain, copy anything important off the USB.';
     deps.setStep('Checking songs…');
     h = await deps.recheck(d);
   }
@@ -173,9 +173,9 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
   //    a song whose video has disappeared from YouTube is never lost.
   const replaceable = h.damaged.filter(x => x.historyId);
   if (replaceable.length) {
-    deps.setStep('Queuing fresh copies of damaged songs…');
+    deps.setStep('Adding fresh copies of damaged songs…');
     const n = deps.requeueReplacements(replaceable.map(x => ({ historyId: x.historyId!, replaceRelPath: x.relPath })), d.id);
-    if (n) done.push(`downloading fresh copies of ${n} damaged song${n === 1 ? '' : 's'} (they replace the damaged files automatically)`);
+    if (n) done.push(`downloading fresh copies of ${n} damaged song${n === 1 ? '' : 's'}, which replace the damaged files automatically`);
   }
 
   const notFixable = h.damaged.filter(x => !x.historyId);

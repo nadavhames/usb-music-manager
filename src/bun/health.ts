@@ -67,14 +67,14 @@ const isReadError = (reason: string) => READ_ERROR.test(reason);
 
 /** Returns a reason string if the file looks broken, else null. */
 export async function checkAudioFile(path: string, size: number): Promise<string | null> {
-  if (size === 0) return 'empty file (0 bytes)';
-  if (size < 16 * 1024) return 'file is too small to be a song';
+  if (size === 0) return 'the file is empty';
+  if (size < 16 * 1024) return 'the file is too small to be a song';
   let fh;
-  try { fh = await open(path, 'r'); } catch { return 'cannot be opened (read error)'; }
+  try { fh = await open(path, 'r'); } catch { return 'the file can’t be opened'; }
   try {
     const head = await readAt(fh, 0, 4096);
-    if (head.length < 16) return 'cannot be read';
-    if (allZero(head)) return 'contains no data (all zeros)';
+    if (head.length < 16) return 'the file can’t be read';
+    if (allZero(head)) return 'the file has no music in it';
 
     const ext = extname(path).toLowerCase();
     if (ext === '.mp3') {
@@ -82,7 +82,7 @@ export async function checkAudioFile(path: string, size: number): Promise<string
       if (head.toString('latin1', 0, 3) === 'ID3') {
         const tagSize = ((head[6]! & 0x7f) << 21) | ((head[7]! & 0x7f) << 14) | ((head[8]! & 0x7f) << 7) | (head[9]! & 0x7f);
         audioStart = 10 + tagSize + ((head[5]! & 0x10) ? 10 : 0);
-        if (audioStart + 1024 > size) return 'song data missing (download was interrupted)';
+        if (audioStart + 1024 > size) return 'the music is missing (the copy was interrupted)';
       }
       const audio = audioStart === 0 ? head : await readAt(fh, audioStart, 4096);
       if (!hasMp3Sync(audio)) return 'not a valid MP3 (damaged or incomplete)';
@@ -96,14 +96,14 @@ export async function checkAudioFile(path: string, size: number): Promise<string
     if (ext === '.wav') return null;
     const tailLen = Math.min(16 * 1024, size);
     const tail = await readAt(fh, size - tailLen, tailLen);
-    if (allZero(tail)) return 'end of the song is missing (stick was removed while writing)';
+    if (allZero(tail)) return 'the end of the song is missing (the USB was removed during a copy)';
     if (size > 256 * 1024) {
       const mid = await readAt(fh, Math.floor(size / 2), 8192);
-      if (allZero(mid)) return 'part of the song is missing (file system damage)';
+      if (allZero(mid)) return 'part of the song is missing (the USB’s file system is damaged)';
     }
     return null;
   } catch {
-    return 'read error — the USB may be damaged';
+    return 'read error (the USB may be damaged)';
   } finally {
     await fh.close().catch(() => {});
   }
@@ -255,7 +255,7 @@ export async function checkUsbHealth(
   }
 
   const parts: string[] = [];
-  if (fsErrors) parts.push('file-system errors');
+  if (fsErrors) parts.push('file system errors');
   if (damaged.length) parts.push(`${damaged.length} damaged song${damaged.length === 1 ? '' : 's'}`);
   if (junk.length) parts.push(`${junk.length} leftover temporary file${junk.length === 1 ? '' : 's'}`);
   if (recoverable.length) parts.push(`${recoverable.length} recoverable song fragment${recoverable.length === 1 ? '' : 's'}`);

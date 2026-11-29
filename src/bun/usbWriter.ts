@@ -108,7 +108,7 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
   const fresh = (await detectDrives())?.find(d => d.id === drive.id);
   if (fresh && fresh.freeBytes < size + SAFETY_MARGIN) {
     const missing = size + SAFETY_MARGIN - fresh.freeBytes;
-    throw new AppError('usb-full', `The USB is full — free up ${(missing / 1048576).toFixed(1)} MB more to fit this song.`);
+    throw new AppError('usb-full', `Your USB is full. Free up ${(missing / 1048576).toFixed(1)} MB more to fit this song.`);
   }
 
   // A replacement whose damaged file (or folder) is gone becomes a normal copy.
@@ -147,7 +147,7 @@ export async function copyToUsb(opts: CopyOptions): Promise<string> {
     output = null;
 
     const written = (await stat(tmpPath)).size;
-    if (written !== size) throw new AppError('usb-io', 'Copy verification failed — the USB may be damaged. Try “Repair USB”.', `${written} of ${size} bytes`);
+    if (written !== size) throw new AppError('usb-io', 'The copy didn’t match the original, so your USB may be damaged. Open “On my USB” and choose Repair USB.', `${written} of ${size} bytes`);
 
     // Last moment a cancel is honoured: after the rename the song is on the stick.
     if (signal.aborted) throw cancelledError();
@@ -243,7 +243,7 @@ export function resolveOnDrive(root: string, relPath: string): string | null {
 
 export async function deleteFromUsb(root: string, relPath: string): Promise<void> {
   const full = resolveOnDrive(root, relPath);
-  if (!full) throw new AppError('internal', 'Refusing to delete a file outside the USB music folder.');
+  if (!full) throw new AppError('internal', 'That file isn’t on your USB, so it wasn’t deleted.');
   if (!existsSync(full)) return; // already gone
   try { await unlink(full); } catch (e) { throw usbFsError(e); }
 }
@@ -259,7 +259,7 @@ export async function ejectDrive(drive: DriveInternal): Promise<void> {
     const r = await tryRun(['udisksctl', 'unmount', '-b', drive.device]);
     if (r.code !== 0) {
       const u = await tryRun(['umount', drive.path]);
-      if (u.code !== 0) throw new AppError('usb-busy', 'Couldn’t eject — close any program using the USB and try again.', r.stderrTail + u.stderrTail);
+      if (u.code !== 0) throw new AppError('usb-busy', 'Couldn’t safely remove your USB. Close any program using it, then try again.', r.stderrTail + u.stderrTail);
     }
     void tryRun(['udisksctl', 'power-off', '-b', drive.device]);
   }
@@ -269,5 +269,5 @@ export async function ejectDrive(drive: DriveInternal): Promise<void> {
     const now = await detectDrives();
     return !!now && !now.some(d => d.id === drive.id);
   }, 10_000, 500);
-  if (!gone) throw new AppError('usb-busy', 'Windows couldn’t eject the USB — close any program or window using it (e.g. File Explorer) and try again.');
+  if (!gone) throw new AppError('usb-busy', 'Windows couldn’t safely remove your USB. Close any program or File Explorer window using it, then try again.');
 }

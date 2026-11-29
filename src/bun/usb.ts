@@ -83,11 +83,11 @@ function detectWindowsFfi(k: Kernel32): DriveInternal[] {
       // A stick is there but Windows can't read its file system (RAW / corrupt).
       // Show it instead of hiding it, so it can be repaired.
       drives.push({
-        id: `letter-${letter}`, path: root, label: model || 'USB drive', fsType: 'RAW',
+        id: `letter-${letter}`, path: root, label: model || 'USB', fsType: 'RAW',
         totalBytes: 0, freeBytes: 0, readable: false,
         problem: volErr === ERROR_UNRECOGNIZED_VOLUME
-          ? 'Windows doesn’t recognise the format of this drive. If it came from a Mac or Linux computer, or is encrypted (BitLocker), it isn’t damaged — don’t repair or format it here.'
-          : 'Windows can’t read this USB stick — its file system looks damaged.',
+          ? 'Windows doesn’t recognise this USB’s format. If it came from a Mac or Linux computer, or is encrypted with BitLocker, it isn’t damaged. Don’t repair or format it here.'
+          : 'Windows can’t read this USB. Its file system looks damaged.',
         fixedDisk: type === DRIVE_FIXED,
       });
       continue;

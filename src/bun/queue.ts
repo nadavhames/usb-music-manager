@@ -74,6 +74,7 @@ function normalizeQueue(raw: unknown): QueueItem[] | null {
       progress: num(r['progress']) ?? 0,
       error: str(r['error']),
       errorDetail: str(r['errorDetail']),
+      waitReason: r['waitReason'] === 'usb-full' || r['waitReason'] === 'usb-readonly' ? r['waitReason'] : undefined,
       usbFilename: str(r['usbFilename']),
       incident: str(r['incident']),
       replaceRelPath: str(r['replaceRelPath']),
@@ -213,7 +214,7 @@ const isLive = (item: QueueItem) => queue.includes(item);
 /** Start a failed/cancelled item over: copy again if its MP3 is still staged, else download again. */
 function restart(item: QueueItem): void {
   forget(item.id);
-  transition(item, findStagedFile(item.id) ? 'waiting-usb' : 'pending', { progress: 0, error: undefined, errorDetail: undefined, incident: undefined });
+  transition(item, findStagedFile(item.id) ? 'waiting-usb' : 'pending', { progress: 0, error: undefined, errorDetail: undefined, incident: undefined, waitReason: undefined });
 }
 
 /** Take an item out of the queue for good, with its local files. */
@@ -293,7 +294,7 @@ export function cancelQueueItem(id: string): void {
   // rename, complete if the song had already landed on the stick.
   if (item.status === 'copying' && ctrl) return;
   if (item.status !== 'downloading' && item.status !== 'converting') cleanupItemFiles(id);
-  transition(item, 'cancelled', { progress: 0, error: undefined, errorDetail: undefined });
+  transition(item, 'cancelled', { progress: 0, error: undefined, errorDetail: undefined, waitReason: undefined });
 }
 
 export function retryQueueItem(id: string): void {
@@ -330,7 +331,7 @@ export function kick(): void {
  */
 export function retryParked(): void {
   batch(() => {
-    for (const i of queue) if (i.status === 'waiting-usb' && i.error) { i.error = undefined; notify(); }
+    for (const i of queue) if (i.status === 'waiting-usb' && i.error) { i.error = undefined; i.waitReason = undefined; notify(); }
   });
   void runCopies();
 }
@@ -431,7 +432,7 @@ async function onDownloadError(item: QueueItem, err: unknown): Promise<'next' | 
     const n = (toolFailures.get(item.id) ?? 0) + 1;
     toolFailures.set(item.id, n);
     if (n >= 3) {
-      const msg = 'The downloader’s components are damaged or blocked (often by antivirus). Open Settings → “Check now”, then Retry.';
+      const msg = 'Parts of the downloader are damaged or blocked, often by antivirus. In “Settings”, choose Check now, then Retry.';
       const incident = recordIncident('D', new AppError('tools-not-ready', msg, err.detail, 'tool-vanished'), { song: item.title, url: item.youtubeUrl });
       transition(item, 'error', { progress: 0, error: msg, errorDetail: err.detail, incident });
       return 'next';
@@ -520,7 +521,7 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
     // immediately) BEFORE deleting the staged copy (crash safety).
     addToBackup({ title: item.title, youtubeUrl: item.youtubeUrl, filename, thumbnail: item.thumbnail });
     deps!.onHistoryChanged();
-    if (isLive(item)) transition(item, 'complete', { progress: 100, usbFilename: filename, error: undefined, replaceRelPath: undefined });
+    if (isLive(item)) transition(item, 'complete', { progress: 100, usbFilename: filename, error: undefined, waitReason: undefined, replaceRelPath: undefined });
     cleanupItemFiles(item.id);
     scheduleAutoRemove(item.id);
     void usb.afterWrite();
@@ -534,7 +535,7 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
     }
     if (isCode(err, 'usb-full')) {
       // Keep it staged and say why; retried when space frees up.
-      transition(item, 'waiting-usb', { progress: 0, error: err.message });
+      transition(item, 'waiting-usb', { progress: 0, error: err.message, waitReason: 'usb-full' });
       return 'next';
     }
     // A write error right as the stick is pulled out: removal shows up in
@@ -549,7 +550,7 @@ async function copyOne(item: QueueItem): Promise<'next' | 'stop'> {
     }
     if (isCode(err, 'usb-readonly')) {
       // Lock switch on: park everything with a note; retried when the stick changes.
-      transition(item, 'waiting-usb', { progress: 0, error: err.message });
+      transition(item, 'waiting-usb', { progress: 0, error: err.message, waitReason: 'usb-readonly' });
       return 'stop';
     }
     const d = usb.writableDrive();

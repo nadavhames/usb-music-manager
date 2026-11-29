@@ -31,7 +31,7 @@ describe('checkAudioFile', () => {
     const tailZero = join(root, 'tail.mp3'); writeFileSync(tailZero, Buffer.concat([goodMp3(), Buffer.alloc(40_000)]));
     const junk = join(root, 'junk.mp3'); writeFileSync(junk, Buffer.alloc(50_000, 0x41));
     expect(await checkAudioFile(ok, goodMp3().length)).toBeNull();
-    expect(await checkAudioFile(zero, 100_000)).toMatch(/no data/);
+    expect(await checkAudioFile(zero, 100_000)).toMatch(/no music/);
     expect(await checkAudioFile(tailZero, goodMp3().length + 40_000)).toMatch(/end of the song/);
     expect(await checkAudioFile(junk, 50_000)).toMatch(/not a valid MP3/);
     expect(await checkAudioFile(join(root, 'none.mp3'), 0)).toMatch(/empty/);

@@ -73,7 +73,7 @@ function renderBadges(): void {
 
   // Settings: only when the user must act there (a network problem fixes itself).
   const broken = state.tools?.tools.filter(t => t.status === 'error') ?? [];
-  setHidden(el('settings-badge'), !broken.some(t => !/internet connection/i.test(t.error ?? '')));
+  setHidden(el('settings-badge'), !broken.some(t => !t.offline));
 }
 
 export function renderSidebar(): void { renderUsbPanel(); renderBadges(); }
