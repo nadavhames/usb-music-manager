@@ -41,11 +41,6 @@ export interface RunResult {
   killed: boolean;
 }
 
-export class ProcessError extends Error {
-  constructor(message: string, readonly code: number, readonly stderrTail: string) {
-    super(message);
-  }
-}
 
 export async function runProcess(cmd: string[], opts: RunOptions = {}): Promise<RunResult> {
   const proc = Bun.spawn(cmd, {
@@ -141,15 +136,6 @@ export async function* chunks(stream: ReadableStream<Uint8Array>): AsyncGenerato
   }
 }
 
-/** Run and throw a ProcessError on non-zero exit. */
-export async function runChecked(cmd: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const res = await runProcess(cmd, opts);
-  if (res.code !== 0 || res.killed) {
-    const msg = lastMeaningfulLine(res.stderrTail) || `${cmd[0]} exited with code ${res.code}`;
-    throw new ProcessError(res.killed ? 'Cancelled' : msg, res.code, res.stderrTail);
-  }
-  return res;
-}
 
 export function lastMeaningfulLine(text: string): string {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);

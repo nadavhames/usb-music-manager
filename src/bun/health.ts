@@ -32,8 +32,11 @@ const ALWAYS_JUNK = [
   new RegExp(`${PARTIAL_SUFFIX.replace('.', '\\.')}$`, 'i'),
   /\.part$/i, /\.part-Frag\d+(\.part)?$/i, /\.ytdl$/i, /\.temp\.(mp3|m4a|webm|opus|jpg|png|webp)$/i,
 ];
-/** yt-dlp intermediates — junk only on a stick this app has written to. */
-const INTERMEDIATE = /\.(webm|m4a|opus|weba|webp|jpg|jpeg|png)$/i;
+/**
+ * Non-audio yt-dlp intermediates (un-converted video stream, thumbnails).
+ * Audio formats (.m4a, .opus…) are NEVER treated as junk — they may be songs.
+ */
+const INTERMEDIATE = /\.(webm|webp|jpg|jpeg|png)$/i;
 
 // --------------------------------------------------------------------------
 // Audio sanity checks
@@ -80,6 +83,8 @@ export async function checkAudioFile(path: string, size: number): Promise<string
     else if (ext === '.m4a' && head.toString('latin1', 4, 8) !== 'ftyp') return 'not a valid M4A file';
 
     // Data never flushed to the stick before it was pulled reads back as zeros.
+    // (Skipped for WAV: uncompressed digital silence is legitimately zeros.)
+    if (ext === '.wav') return null;
     const tailLen = Math.min(16 * 1024, size);
     const tail = await readAt(fh, size - tailLen, tailLen);
     if (allZero(tail)) return 'end of the song is missing (stick was removed while writing)';
@@ -112,6 +117,8 @@ export async function checkUsbHealth(
   history: BackupSong[],
   knownIds: string[],
   signal: AbortSignal,
+  /** Called between batches so a waiting copy/delete can use the stick first. */
+  yieldLock: () => Promise<void> = async () => {},
 ): Promise<HealthResult> {
   const now = Date.now();
   if (!drive.readable) {
@@ -132,39 +139,46 @@ export async function checkUsbHealth(
   const lowerRoot = new Set(rootNames.map(n => n.toLowerCase()));
 
   // ---- Map History → files actually on the stick ------------------------
+  // Pass 1 claims exact stored names; pass 2 tries title-derived names, never
+  // re-using a file another entry already owns (two songs can share a title).
   const byLower = new Map(songs.map(s => [s.relPath.toLowerCase(), s] as const));
   const historyFixes: { id: string; filename: string }[] = [];
-  const historyByFile = new Map<string, BackupSong>();
+  const owner = new Map<string, BackupSong>(); // lower relPath → history entry
+  const unmatched: BackupSong[] = [];
   for (const h of history) {
-    const candidates = [h.filename, `${legacySanitize(h.title)}.mp3`, `${sanitizeFilename(h.title)}.mp3`];
-    const found = candidates.find(c => byLower.has(c.toLowerCase()));
-    if (found) {
-      const real = byLower.get(found.toLowerCase())!.relPath;
-      historyByFile.set(real.toLowerCase(), h);
-      if (real !== h.filename) historyFixes.push({ id: h.id, filename: real });
+    const k = h.filename.toLowerCase();
+    if (byLower.has(k) && !owner.has(k)) owner.set(k, h); else unmatched.push(h);
+  }
+  const expected = new Map<string, BackupSong>(); // names of History songs NOT on the stick
+  for (const h of unmatched) {
+    const candidates = [`${legacySanitize(h.title)}.mp3`, `${sanitizeFilename(h.title)}.mp3`].map(c => c.toLowerCase());
+    const hit = candidates.find(c => byLower.has(c) && !owner.has(c));
+    if (hit) {
+      owner.set(hit, h);
+      historyFixes.push({ id: h.id, filename: byLower.get(hit)!.relPath });
     } else {
-      // Not on the stick: remember its expected name so a damaged file can
-      // still be matched by name below.
-      for (const c of candidates) if (!historyByFile.has(c.toLowerCase())) historyByFile.set(c.toLowerCase(), h);
+      for (const c of [h.filename.toLowerCase(), ...candidates]) if (!expected.has(c)) expected.set(c, h);
     }
   }
+  const historyFor = (lowerName: string) => owner.get(lowerName) ?? expected.get(lowerName);
 
   const junkLeft = rootNames.filter(n => ALWAYS_JUNK.some(r => r.test(n)));
-  const knownDrive = knownIds.includes(drive.id) || historyFixes.length > 0 ||
-    songs.some(s => historyByFile.has(s.relPath.toLowerCase())) || junkLeft.length > 0;
+  const knownDrive = knownIds.includes(drive.id) || owner.size > 0 || junkLeft.length > 0;
 
   // ---- Leftovers at the root (where the old version wrote) ---------------
-  const junk = [...junkLeft];
-  const interrupted = new Set<string>(); // mp3 base names with an intermediate next to them
+  // Only on a stick this app wrote to, and only files whose name matches a
+  // song in History — anything else might be the user's own file.
+  const junk = knownDrive ? [...junkLeft] : [];
+  const possiblyIncomplete = new Set<string>(); // mp3s whose .webm source was never cleaned up
   if (knownDrive) {
     for (const n of rootNames) {
       if (!INTERMEDIATE.test(n) || junk.includes(n)) continue;
-      const base = basename(n, extname(n));
-      const hasMp3 = lowerRoot.has(`${base}.mp3`.toLowerCase());
-      const isSong = historyByFile.has(`${base}.mp3`.toLowerCase());
-      if (!hasMp3 && !isSong) continue; // could be the user's own file — leave it
+      const mp3 = `${basename(n, extname(n))}.mp3`.toLowerCase();
+      if (!historyFor(mp3)) continue;
+      const isImage = !/\.webm$/i.test(n);
+      if (isImage && !lowerRoot.has(mp3)) continue; // a lone picture: leave it
       junk.push(n);
-      if (hasMp3 && /\.(webm|m4a|opus|weba)$/i.test(n)) interrupted.add(`${base}.mp3`.toLowerCase());
+      if (!isImage && lowerRoot.has(mp3)) possiblyIncomplete.add(mp3);
     }
   }
 
@@ -173,16 +187,21 @@ export async function checkUsbHealth(
   const CONC = 2; // gentle on slow USB 2.0 sticks; this runs in the background
   for (let i = 0; i < songs.length; i += CONC) {
     if (signal.aborted) break;
+    if (i % 16 === 0) { await yieldLock(); if (signal.aborted) break; }
     const batch = songs.slice(i, i + CONC);
-    const reasons = await Promise.all(batch.map(s =>
-      interrupted.has(s.relPath.toLowerCase())
-        ? Promise.resolve('conversion was interrupted (song is incomplete)')
-        : checkAudioFile(join(root, s.relPath), s.size)));
+    const reasons = await Promise.all(batch.map(async s => {
+      const r = await checkAudioFile(join(root, s.relPath), s.size);
+      if (r) return r;
+      // Its .webm source is still there: conversion may have been cut short.
+      // Only flagged when we can re-download it, and repair replaces it only
+      // after the fresh copy is safely on the stick.
+      return possiblyIncomplete.has(s.relPath.toLowerCase()) ? 'may be incomplete (its conversion was interrupted)' : null;
+    }));
     batch.forEach((s, j) => {
       const reason = reasons[j];
       if (!reason) return;
       if (/read error|cannot be opened/.test(reason)) fsErrors = true;
-      const h = historyByFile.get(s.relPath.toLowerCase());
+      const h = historyFor(s.relPath.toLowerCase());
       damaged.push({ relPath: s.relPath, reason, historyId: h?.id, title: h?.title ?? s.title });
     });
   }

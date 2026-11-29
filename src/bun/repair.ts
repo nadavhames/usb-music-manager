@@ -20,7 +20,7 @@ import type { RepairResult, UsbHealth } from '../shared/types';
 import { IS_WIN, LOCAL_DIR, ensureDir } from './paths';
 import { runProcess } from './proc';
 import type { DriveInternal } from './usb';
-import { uniqueTarget, resolveOnDrive } from './usbWriter';
+import { uniqueTarget } from './usbWriter';
 
 // --------------------------------------------------------------------------
 // Elevated commands (Windows)
@@ -38,7 +38,10 @@ const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
  */
 async function runElevatedPs(inner: string, timeoutMs: number): Promise<ElevatedResult> {
   const log = join(ensureDir(join(LOCAL_DIR, 'logs')), `elevated-${Date.now()}.log`);
-  const innerScript = `$ErrorActionPreference='Continue'; & { ${inner} } *>&1 | Out-File -Encoding utf8 -FilePath ${psQuote(log)}; exit $global:umm_exit`;
+  // umm_exit defaults to FAILURE: a script that dies early must never read as success.
+  const innerScript = `$global:umm_exit = 1; $ErrorActionPreference='Stop'; ` +
+    `& { try { ${inner} } catch { Write-Output ('ERROR: ' + $_.Exception.Message); $global:umm_exit = 1 } } *>&1 | ` +
+    `Out-File -Encoding utf8 -FilePath ${psQuote(log)}; exit $global:umm_exit`;
   const outer =
     `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -PassThru -Wait ` +
     `-ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encode(innerScript)}'; exit $p.ExitCode } ` +
@@ -56,7 +59,7 @@ async function fileSystemRepair(drive: DriveInternal): Promise<{ ok: boolean; ca
     // /f fix errors, /x dismount first. Answer "Y" to "convert lost chains
     // to files?" so lost song data is saved as FOUND.000\*.CHK.
     const r = await runElevatedPs(
-      `$a = 'Y','Y','Y' | & chkdsk.exe ${letter} /f /x; $a; $global:umm_exit = $LASTEXITCODE`,
+      `$ErrorActionPreference='Continue'; $a = 'Y','Y','Y' | & chkdsk.exe ${letter} /f /x; $a; $global:umm_exit = $LASTEXITCODE`,
       45 * 60_000,
     );
     if (r.cancelled) return { ok: false, cancelled: true, detail: r.log };
@@ -83,7 +86,8 @@ export interface RepairDeps {
   redetect: () => Promise<DriveInternal | null>;
   /** Re-run the health check on the (possibly repaired) drive. */
   recheck: (drive: DriveInternal) => Promise<UsbHealth>;
-  requeue: (historyIds: string[]) => number;
+  /** Queue fresh downloads that replace damaged files once safely copied. */
+  requeueReplacements: (items: { historyId: string; replaceRelPath: string }[]) => number;
 }
 
 export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: RepairDeps): Promise<RepairResult> {
@@ -117,7 +121,10 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
   if (h.junk.length) {
     deps.setStep('Removing leftover temporary files…');
     let n = 0;
-    for (const rel of h.junk) { try { await unlink(join(root, rel)); n++; } catch { /* ignore */ } }
+    for (const name of h.junk) {
+      if (/[\\/]/.test(name)) continue; // junk is always a root-level file name
+      try { await unlink(join(root, name)); n++; } catch { /* ignore */ }
+    }
     if (n) done.push(`removed ${n} leftover file${n === 1 ? '' : 's'}`);
   }
 
@@ -139,19 +146,15 @@ export async function repairUsb(drive: DriveInternal, health: UsbHealth, deps: R
     if (n) done.push(`recovered ${n} song fragment${n === 1 ? '' : 's'} (named “Recovered song …”)`);
   }
 
-  // 4. Replace damaged songs we can re-download
+  // 4. Replace damaged songs we can re-download. Nothing is deleted here:
+  //    each fresh copy replaces its damaged file only after it is fully
+  //    written and verified on the stick (see copyToUsb replaceRelPath), so
+  //    a song whose video has disappeared from YouTube is never lost.
   const replaceable = h.damaged.filter(x => x.historyId);
   if (replaceable.length) {
-    deps.setStep('Replacing damaged songs…');
-    const ids: string[] = [];
-    for (const x of replaceable) {
-      const full = resolveOnDrive(root, x.relPath);
-      if (!full) continue;
-      try { await unlink(full); ids.push(x.historyId!); } catch { /* ignore */ }
-    }
-    const n = deps.requeue(ids);
-    if (ids.length) done.push(`re-downloading ${ids.length} damaged song${ids.length === 1 ? '' : 's'}`);
-    void n;
+    deps.setStep('Queuing fresh copies of damaged songs…');
+    const n = deps.requeueReplacements(replaceable.map(x => ({ historyId: x.historyId!, replaceRelPath: x.relPath })));
+    if (n) done.push(`downloading fresh copies of ${n} damaged song${n === 1 ? '' : 's'} (they replace the damaged files automatically)`);
   }
 
   const notFixable = h.damaged.filter(x => !x.historyId);
@@ -175,8 +178,8 @@ export async function formatUsb(drive: DriveInternal, label: string): Promise<{ 
     const r = await runElevatedPs(
       `$size = (Get-Partition -DriveLetter ${letter}).Size; ` +
       `$fs = if ($size -le 32GB) { 'FAT32' } else { 'exFAT' }; ` +
-      `Format-Volume -DriveLetter ${letter} -FileSystem $fs -NewFileSystemLabel ${psQuote(safeLabel)} -Force -Confirm:$false; ` +
-      `$global:umm_exit = if ($?) { 0 } else { 1 }`,
+      `Format-Volume -DriveLetter ${letter} -FileSystem $fs -NewFileSystemLabel ${psQuote(safeLabel)} -Force -Confirm:$false | Out-Null; ` +
+      `$global:umm_exit = 0`,
       30 * 60_000,
     );
     return { ok: r.code === 0 && !r.cancelled, cancelled: r.cancelled, detail: r.log };

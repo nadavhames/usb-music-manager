@@ -22,7 +22,6 @@ export interface Kernel32 {
   CreateFileW(name: Uint8Array, access: number, share: number, sec: null, disp: number, flags: number, tmpl: null): number | null;
   DeviceIoControl(h: number, code: number, inBuf: Uint8Array, inLen: number, outBuf: Uint8Array, outLen: number, ret: Uint8Array, ov: null): number;
   CloseHandle(h: number): number;
-  GetCurrentProcess(): number | null;
   OpenProcess(access: number, inherit: number, pid: number): number | null;
   SetPriorityClass(h: number, cls: number): number;
   CreateToolhelp32Snapshot(flags: number, pid: number): number | null;
@@ -47,7 +46,6 @@ export async function kernel32(): Promise<Kernel32 | null> {
       CreateFileW:           { args: [T.ptr, T.u32, T.u32, T.ptr, T.u32, T.u32, T.ptr], returns: T.ptr },
       DeviceIoControl:       { args: [T.ptr, T.u32, T.ptr, T.u32, T.ptr, T.u32, T.ptr, T.ptr], returns: T.i32 },
       CloseHandle:           { args: [T.ptr], returns: T.i32 },
-      GetCurrentProcess:     { args: [], returns: T.ptr },
       OpenProcess:           { args: [T.u32, T.i32, T.u32], returns: T.ptr },
       SetPriorityClass:      { args: [T.ptr, T.u32], returns: T.i32 },
       CreateToolhelp32Snapshot: { args: [T.u32, T.u32], returns: T.ptr },
@@ -113,6 +111,22 @@ export function queryDevice(k: Kernel32, letter: string): DeviceInfo | null {
   return info;
 }
 
+/**
+ * Is there a medium in the drive? (IOCTL_STORAGE_CHECK_VERIFY2, no admin.)
+ * Lets us tell an empty card-reader slot from a stick whose file system is
+ * broken without trusting GetLastError across FFI calls.
+ */
+export function hasMedia(k: Kernel32, letter: string): boolean {
+  const h = k.CreateFileW(wstr(`\\\\.\\${letter}:`), 0x80 /* FILE_READ_ATTRIBUTES */, 0x1 | 0x2, null, 3, 0, null);
+  if (isBadHandle(h)) return false;
+  try {
+    const ret = new Uint8Array(4);
+    return k.DeviceIoControl(h!, 0x002d0800 /* IOCTL_STORAGE_CHECK_VERIFY2 */, new Uint8Array(1), 0, new Uint8Array(1), 0, ret, null) !== 0;
+  } finally {
+    k.CloseHandle(h!);
+  }
+}
+
 // --------------------------------------------------------------------------
 // Priority
 // --------------------------------------------------------------------------
@@ -126,10 +140,9 @@ const ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000;
 const PROCESS_SET_INFORMATION = 0x0200;
 
 export async function boostSelf(): Promise<void> {
-  const k = await kernel32();
-  if (!k) return;
-  const h = k.GetCurrentProcess();
-  if (h !== null) k.SetPriorityClass(h, ABOVE_NORMAL_PRIORITY_CLASS);
+  // A real handle via OpenProcess: GetCurrentProcess()'s pseudo-handle (-1)
+  // does not survive the round trip through a JS number.
+  if (await kernel32()) boostPid(process.pid);
 }
 
 /** Children do NOT inherit ABOVE_NORMAL on Windows, so set it per process. */

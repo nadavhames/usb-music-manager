@@ -1,0 +1,64 @@
+/**
+ * Error handling conventions
+ *
+ *  - Code that knows WHY something failed throws an AppError with a short,
+ *    plain-language `message` meant for the user, an optional `code` the UI
+ *    or callers can branch on, and the raw `detail` (tool output, errno…)
+ *    for logs and the "details" disclosure.
+ *  - Anything else that escapes is a bug or an unexpected OS error: it is
+ *    logged in full and shown to the user as a generic message.
+ *  - RPC handlers never throw; they return { success: false, error } built
+ *    with `userMessage()`.
+ */
+
+export type ErrorCode =
+  | 'usb-absent'        // no stick / stick removed mid-operation
+  | 'usb-busy'          // another USB operation is running
+  | 'usb-full'
+  | 'usb-readonly'
+  | 'usb-unreadable'
+  | 'usb-io'            // read/write error on the stick
+  | 'tools-not-ready'   // yt-dlp/ffmpeg/node still installing
+  | 'network'
+  | 'video'             // problem with the specific video (private, removed, …)
+  | 'cancelled'
+  | 'permission'        // user declined the Windows admin prompt
+  | 'internal';
+
+export class AppError extends Error {
+  readonly code: ErrorCode;
+  readonly detail?: string;
+  constructor(code: ErrorCode, message: string, detail?: string) {
+    super(message);
+    this.name = 'AppError';
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+export const isCode = (e: unknown, code: ErrorCode): e is AppError => e instanceof AppError && e.code === code;
+
+/** Map a Node/Bun fs error from an operation on the USB to an AppError. */
+export function usbFsError(e: unknown): AppError {
+  if (e instanceof AppError) return e;
+  const code = (e as NodeJS.ErrnoException)?.code;
+  const detail = e instanceof Error ? `${code ?? ''} ${e.message}`.trim() : String(e);
+  switch (code) {
+    case 'ENOSPC': return new AppError('usb-full', 'The USB is full.', detail);
+    case 'ENOENT': case 'ENODEV': case 'ENXIO': case 'ENOTDIR':
+      return new AppError('usb-absent', 'The USB was removed. Plug it back in and the app will carry on.', detail);
+    case 'EROFS': case 'EACCES': case 'EPERM':
+      return new AppError('usb-readonly', 'The USB is write-protected (check the lock switch on the stick).', detail);
+    case 'EIO':
+      return new AppError('usb-io', 'The USB reported a read/write error. Try “Repair USB”.', detail);
+    default:
+      return new AppError('usb-io', 'Something went wrong talking to the USB.', detail);
+  }
+}
+
+/** The text to show the user for any thrown value. Logs unexpected errors. */
+export function userMessage(e: unknown, context = 'operation'): string {
+  if (e instanceof AppError) return e.message;
+  console.error(`[error] unexpected failure during ${context}:`, e);
+  return 'Something unexpected went wrong. Please try again.';
+}
