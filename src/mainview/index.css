@@ -517,16 +517,7 @@ code {
 .thumb-btn:hover .thumb-overlay::before, .thumb-btn:focus-visible .thumb-overlay::before,
 .thumb-btn[aria-pressed="true"] .thumb-overlay::before { opacity: 1; }
 .thumb-btn:hover .thumb-overlay .i, .thumb-btn:focus-visible .thumb-overlay .i { transform: scale(1.15); }
-.preview-hint {
-  display: flex; align-items: center; gap: var(--sp-2);
-  padding: var(--sp-2) var(--pad-x);
-  border-bottom: 1px solid var(--border);
-  background: var(--accent-soft); color: var(--text);
-}
-.preview-hint-icon .i {
-  width: 18px; height: 18px; padding: 4px;
-  border-radius: 50%; background: var(--accent-strong); color: var(--on-accent);
-}
+
 .row-lead {
   display: inline-flex; align-items: center; justify-content: center;
   width: 36px; height: 36px; flex-shrink: 0;
