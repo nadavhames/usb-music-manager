@@ -2,7 +2,7 @@
 	"name": "usb-music-manager",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Download music from YouTube straight onto a USB stick.",
+	"description": "Find music on YouTube and put it on a USB MP3 player.",
 	"scripts": {
 		"dev": "electrobun dev",
 		"build": "electrobun build",
