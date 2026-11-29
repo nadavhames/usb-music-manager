@@ -63,21 +63,33 @@ const usb = new UsbController({
 });
 
 // Push USB status to the UI at most every 100 ms; include the (possibly
-// large) song list only when it changed since the last push.
+// large) song list only when it changed since the last push. The stick is
+// polled every 2 s and almost every poll finds nothing new: an identical
+// status isn't sent at all, so the UI does no work (and no redraw) for it.
 let pushedSongsVersion = -1;
+let pushedUsbSig = '';
 let usbPushTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleUsbPush(): void {
   if (usbPushTimer) return;
   usbPushTimer = setTimeout(() => {
     usbPushTimer = null;
     const include = pushedSongsVersion !== usb.getSongsVersion();
+    const status = usb.status(include);
+    const { songs: _songs, ...rest } = status;
+    const sig = JSON.stringify(rest);
+    if (!include && sig === pushedUsbSig) return;
+    pushedUsbSig = sig;
     if (include) pushedSongsVersion = usb.getSongsVersion();
-    send(s => s.usbStatusChanged({ status: usb.status(include) }));
+    send(s => s.usbStatusChanged({ status }));
   }, 100);
 }
 function fullUsbStatus() {
   pushedSongsVersion = usb.getSongsVersion();
-  return usb.status(true);
+  const status = usb.status(true);
+  // The UI now has exactly this; the next push is compared against it.
+  const { songs: _songs, ...rest } = status;
+  pushedUsbSig = JSON.stringify(rest);
+  return status;
 }
 
 /**
