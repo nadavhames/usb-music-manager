@@ -142,3 +142,22 @@ describe('USB health check + repair (old-version stick)', () => {
     expect(legacySanitize('AC/DC:  Live?')).toBe('AC_DC_ Live_');
   });
 });
+
+describe('health-check cache', () => {
+  test('unchanged files are not re-read; changed ones are', async () => {
+    const { root, drive } = stick();
+    writeFileSync(join(root, 'A.mp3'), goodMp3());
+    writeFileSync(join(root, 'B.mp3'), Buffer.alloc(100_000)); // damaged
+    const songs = await scanAudioFiles(root);
+    const first = await checkUsbHealth(drive, songs, 0, [], [], new AbortController().signal);
+    expect(Object.keys(first.verdicts).sort()).toEqual(['a.mp3', 'b.mp3']);
+    // Pretend A was judged damaged last time: a cache hit must be trusted (no re-read)…
+    const fake = { ...first.verdicts, 'a.mp3': { ...first.verdicts['a.mp3']!, reason: 'cached verdict' } };
+    const second = await checkUsbHealth(drive, songs, 0, [], [], new AbortController().signal, async () => {}, fake);
+    expect(second.health.damaged.map(d => d.reason)).toContain('cached verdict');
+    // …but a file whose size changed is checked again.
+    writeFileSync(join(root, 'A.mp3'), Buffer.concat([goodMp3(), goodMp3()]));
+    const third = await checkUsbHealth(drive, await scanAudioFiles(root), 0, [], [], new AbortController().signal, async () => {}, fake);
+    expect(third.health.damaged.map(d => d.relPath)).toEqual(['B.mp3']);
+  });
+});

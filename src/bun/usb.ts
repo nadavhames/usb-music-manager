@@ -234,13 +234,13 @@ export async function scanAudioFiles(root: string, stats: { errors: number } = {
     const CONC = 8;
     for (let i = 0; i < files.length && songs.length < MAX_SONGS; i += CONC) {
       const batch = await Promise.all(files.slice(i, i + CONC).map(async f => {
-        try { return { f, size: (await stat(f)).size }; } catch (e) { countError(stats, e); return null; }
+        try { const st = await stat(f); return { f, size: st.size, mtimeMs: st.mtimeMs }; } catch (e) { countError(stats, e); return null; }
       }));
       for (const b of batch) {
         if (!b) continue;
         const filename = basename(b.f);
         const relPath = relative(root, b.f).split(sep).join('/');
-        songs.push({ id: relPath, filename, relPath, size: b.size, title: basename(filename, extname(filename)) });
+        songs.push({ id: relPath, filename, relPath, size: b.size, mtimeMs: b.mtimeMs, title: basename(filename, extname(filename)) });
       }
     }
     for (const d of dirs) await walk(d, depth + 1);

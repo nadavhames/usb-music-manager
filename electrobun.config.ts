@@ -19,6 +19,7 @@ export default {
 		views: {
 			mainview: {
 				entrypoint: "src/mainview/index.ts",
+				minify: true,
 			},
 		},
 		copy: {

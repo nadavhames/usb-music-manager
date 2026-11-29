@@ -4,6 +4,7 @@
  * (queue recovery at load time would otherwise delete its in-progress files).
  */
 
+import './log'; // first: capture everything to the log file
 import { acquireInstanceLock } from './instance';
 
 if (acquireInstanceLock()) {

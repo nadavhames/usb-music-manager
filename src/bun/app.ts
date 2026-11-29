@@ -11,13 +11,15 @@
  * a user-facing `error`/`summary` built with `userMessage()` (see errors.ts).
  */
 
-import { BrowserWindow, BrowserView, Updater } from 'electrobun/bun';
-import { extname } from 'path';
+import { BrowserWindow, BrowserView, Updater, Utils } from 'electrobun/bun';
+import { extname, join } from 'path';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
 import type { AppRPC, QueueItem, QueueStatus, RepairResult, ToolsStatus, UsbOperation } from '../shared/types';
 
 import { flushAllStores, type JsonStore } from './store';
 import { AppError, isCode, userMessage } from './errors';
-import { settings, backup, getBackupList, removeFromBackup, findBackup } from './data';
+import { settings, backup, getBackupList, removeFromBackup, findBackup, exportHistoryTo, importHistoryFrom } from './data';
+import { LOG_DIR, flushLog } from './log';
 import { fastDetection } from './usb';
 import { resolveOnDrive, sanitizeFilename } from './usbWriter';
 import { UsbController } from './usbController';
@@ -28,6 +30,7 @@ import { releaseInstanceLock, watchFocusRequests } from './instance';
 import {
   initQueue, getQueue, addToQueue, cancelQueueItem, retryQueueItem, removeQueueItem,
   clearFinished, kick, retryWaitingForSpace, stopAll, resumeNow,
+  retryAllFailed, cancelAllWaiting, getQueueItemDetail,
 } from './queue';
 import { legacySanitize } from './health';
 
@@ -193,10 +196,19 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
       async deleteSong({ relPath, driveId }) {
         try { await usb.deleteSong(relPath, driveId); return ok; } catch (e) { return fail(e, 'delete song'); }
       },
+      async deleteSongs({ relPaths, driveId }) {
+        try { return { deleted: await usb.deleteSongs(relPaths, driveId) }; }
+        catch (e) { return { deleted: 0, error: userMessage(e, 'delete songs') }; }
+      },
+      openUsbFolder() {
+        const p = usb.readyPath();
+        if (!p) return { success: false, error: 'No USB plugged in.' };
+        return { success: Utils.openPath(p) };
+      },
 
       // ── YouTube ──
-      async searchYoutube({ query }) {
-        try { return await searchYoutube(query); }
+      async searchYoutube({ query, count }) {
+        try { return await searchYoutube(query, count); }
         catch (e) {
           if (isCode(e, 'tools-not-ready')) void runToolMaintenance();
           return { results: [], isLink: false, isPlaylist: false, error: userMessage(e, 'search'), errorCode: e instanceof AppError ? e.code : 'internal' };
@@ -215,6 +227,9 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
       retryQueueItem: ({ id }) => { retryQueueItem(id); return ok; },
       removeQueueItem: ({ id }) => { removeQueueItem(id); return ok; },
       clearFinished: () => { clearFinished(); return ok; },
+      retryAllFailed: () => ({ retried: retryAllFailed() }),
+      cancelAllWaiting: () => ({ cancelled: cancelAllWaiting() }),
+      getQueueItemDetail: ({ id }) => ({ detail: getQueueItemDetail(id) }),
       resumeDownloads: () => { resumeNow(); return ok; },
       getQueue: () => getQueue(),
 
@@ -235,6 +250,34 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
         return { added: res.added, skipped: res.skipped + (wanted.length - items.length) };
       },
 
+      exportHistory() {
+        try {
+          const home = process.env['USERPROFILE'] ?? process.env['HOME'] ?? '.';
+          const dir = existsSync(join(home, 'Documents')) ? join(home, 'Documents') : home;
+          mkdirSync(dir, { recursive: true });
+          const path = join(dir, `USB Music History ${new Date().toISOString().slice(0, 10)}.json`);
+          exportHistoryTo(path);
+          Utils.showItemInFolder(path);
+          return { path };
+        } catch (e) { return { error: userMessage(e, 'export History') }; }
+      },
+      async importHistory() {
+        try {
+          const home = process.env['USERPROFILE'] ?? process.env['HOME'] ?? '~/';
+          const picked = await Utils.openFileDialog({
+            startingFolder: existsSync(join(home, 'Documents')) ? join(home, 'Documents') : home,
+            allowedFileTypes: 'json', canChooseFiles: true, canChooseDirectory: false, allowsMultipleSelection: false,
+          });
+          const file = picked.find(Boolean);
+          if (!file) return { added: 0 };
+          const added = importHistoryFrom(readFileSync(file, 'utf-8'));
+          send(s => s.backupChanged({}));
+          return { added };
+        } catch (e) {
+          return { added: 0, error: e instanceof SyntaxError ? 'That file isn’t a History export.' : userMessage(e, 'import History') };
+        }
+      },
+
       // ── Settings / tools ──
       getSettings: () => ({
         theme: settings.get().theme,
@@ -247,6 +290,20 @@ const appRpc = BrowserView.defineRPC<AppRPC>({
       }),
       setTheme: ({ theme }) => { settings.update(s => { s.theme = theme; }); return {}; },
       getToolsStatus: () => getToolsStatus(),
+      async checkAppUpdate() {
+        try {
+          const info = await Updater.getLocalInfo();
+          if (!info.baseUrl || info.channel === 'dev') return { available: false, error: 'Updates are only available in installed builds.' };
+          const res = await Updater.checkForUpdate();
+          if (res?.updateAvailable) send(s => s.updateAvailable({ version: res.version || 'new version' }));
+          return { available: !!res?.updateAvailable, version: res?.version };
+        } catch (e) { return { available: false, error: userMessage(e, 'app update check') }; }
+      },
+      openLogsFolder() {
+        flushLog();
+        mkdirSync(LOG_DIR, { recursive: true });
+        return { success: Utils.openPath(LOG_DIR) };
+      },
       checkToolUpdates() {
         void runToolMaintenance({ force: true });
         return { started: true };
@@ -289,6 +346,10 @@ const win = new BrowserWindow({
   rpc: appRpc,
 });
 
+let windowFocused = true;
+win.on('focus', () => { windowFocused = true; });
+win.on('blur', () => { windowFocused = false; });
+
 type WebviewSend = NonNullable<typeof win.webview.rpc>['send'];
 function send(fn: (s: WebviewSend) => void): void {
   const r = win.webview.rpc;
@@ -302,8 +363,14 @@ function send(fn: (s: WebviewSend) => void): void {
 initQueue({
   usb,
   onHistoryChanged: () => send(s => s.backupChanged({})),
+  onBatchCopied: n => {
+    // Only worth interrupting someone who is looking at another window.
+    if (windowFocused) return;
+    try { Utils.showNotification({ title: 'Songs copied to your USB', body: `${n} song${n === 1 ? ' is' : 's are'} on your USB now.` }); }
+    catch (e) { console.warn('[main] notification failed:', e); }
+  },
   onChange: (items: QueueItem[]) => send(s => s.queueUpdated({ items })),
-  onProgress: (id: string, progress: number, status: QueueStatus) => send(s => s.queueProgress({ id, progress, status })),
+  onProgress: (id: string, progress: number, status: QueueStatus, note?: string) => send(s => s.queueProgress({ id, progress, status, note })),
 });
 
 let toolsWereReady = getToolsStatus().ready;
