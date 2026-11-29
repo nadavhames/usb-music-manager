@@ -30,7 +30,7 @@ import type { DriveInfo, RepairResult, Song, UsbActivity, UsbHealth, UsbPhase, U
 import { AppError, usbRemovedError } from './errors';
 import { detectDrives, scanAudioFiles, type DriveInternal } from './usb';
 import { cleanupPartials, deleteFromUsb, ejectDrive } from './usbWriter';
-import { checkUsbHealth, type HealthResult, type FileVerdicts } from './health';
+import { checkUsbHealth, freshVerdict, inspectAudioFile, withTags, VERDICT_VERSION, type HealthResult, type FileVerdicts } from './health';
 import { JsonStore, isObj, num, str } from './store';
 import { LOCAL_DIR } from './paths';
 import { join } from 'path';
@@ -57,7 +57,10 @@ function normalizeVerdicts(raw: unknown): Record<string, FileVerdicts> | null {
     for (const [rel, f] of Object.entries(files)) {
       if (!isObj(f)) continue;
       const size = num(f['size']), mtimeMs = num(f['mtimeMs']);
-      if (size !== undefined && mtimeMs !== undefined) v[rel] = { size, mtimeMs, reason: str(f['reason']) ?? null };
+      if (size === undefined || mtimeMs === undefined) continue;
+      const t = isObj(f['tags']) ? f['tags'] : undefined;
+      const tags = t ? { title: str(t['title']), artist: str(t['artist']), album: str(t['album']) } : undefined;
+      v[rel] = { size, mtimeMs, reason: str(f['reason']) ?? null, tags: tags && (tags.title || tags.artist || tags.album) ? tags : undefined, v: num(f['v']) };
     }
     out[driveId] = v;
   }
@@ -347,7 +350,7 @@ export class UsbController {
           if (this.phase !== 'ready') break;
           await this.withUsb('scan', async drive => {
             const stats = { errors: 0 };
-            this.songs = await scanAudioFiles(drive.path, stats);
+            this.songs = await this.tagged(drive, await scanAudioFiles(drive.path, stats));
             this.songsVersion++;
             this.lastScanErrors = stats.errors;
           }).catch(e => { if (!(e instanceof AppError)) console.error('[usb] scan failed:', e); });
@@ -357,6 +360,26 @@ export class UsbController {
       }
     })();
     return this.scanTask;
+  }
+
+  /**
+   * Attach cached tags. A few new files (songs just copied) are checked and
+   * read right away, so their tags show without waiting for the next health
+   * check; a stick full of unknown files is left to the background check.
+   */
+  private async tagged(drive: DriveInternal, songs: Song[]): Promise<Song[]> {
+    const cached = verdictStore.get()[drive.id] ?? {};
+    const fresh = songs.filter(s => !freshVerdict(cached, s));
+    if (fresh.length && fresh.length <= 25) {
+      const add: FileVerdicts = {};
+      for (const s of fresh) {
+        const { reason, tags } = await inspectAudioFile(join(drive.path, s.relPath), s.size);
+        if (!reason) add[s.relPath.toLowerCase()] = { size: s.size, mtimeMs: s.mtimeMs, reason, tags, v: VERDICT_VERSION };
+      }
+      if (Object.keys(add).length) saveVerdicts(drive.id, { ...cached, ...add });
+      return withTags(songs, { ...cached, ...add });
+    }
+    return withTags(songs, cached);
   }
 
   /** After the app wrote to the stick: refresh free space and the file list. */
@@ -402,6 +425,10 @@ export class UsbController {
       const stillThere = (await detectDrives())?.some(d => d.id === drive.id) ?? true;
       if (!ctrl.signal.aborted && this.drive?.id === drive.id && stillThere) {
         this.health = res.health;
+        // The check read every file's tags: show them.
+        const before = this.songs;
+        const after = withTags(before, res.verdicts);
+        if (after.some((s, i) => JSON.stringify(s.tags) !== JSON.stringify(before[i]!.tags))) { this.songs = after; this.songsVersion++; }
         if (res.health.state !== 'ok') console.log(`[health] ${drive.path}: ${res.health.summary}`);
       }
     } catch (e) {
